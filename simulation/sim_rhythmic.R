@@ -130,7 +130,11 @@ fit_gcta <- function(d, win, tmp) {
     }
     msg <- c(msg, sprintf("alg%d failed", alg))
   }
-  tibble(status = "failed", reml_alg = NA_real_, message = paste(msg, collapse = " | "))
+  # same columns as a successful fit: rows are appended to one CSV per scenario
+  tibble(h2_mes_hat = NA_real_, se_mes = NA_real_, h2_rhy_hat = NA_real_, se_rhy = NA_real_,
+         var_g1 = NA_real_, var_g2 = NA_real_, var_e = NA_real_, vp = NA_real_, logL = NA_real_,
+         lrt = NA_real_, n = NA_real_,
+         status = "failed", reml_alg = NA_real_, message = paste(msg, collapse = " | "))
 }
 
 rhythm_p <- function(y, theta) {
