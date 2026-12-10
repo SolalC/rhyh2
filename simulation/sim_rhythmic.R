@@ -23,6 +23,7 @@
 #   Rscript sim_rhythmic.R --list=1          print the scenario table
 #   Rscript sim_rhythmic.R --task=<i> --rep=<r>  rerun one replicate (same seed), print GCTA output
 # Options: --reps=<n> (default 500), --out=<folder> (default <OUT_DIR>/sim_rhythmic),
+#   --maxit=<n> (GCTA --reml-maxit; default REML_MAXIT from config),
 #   env RHYH2_CONFIG (default ../Code/config.R). Uses the pipeline's helpers (Code/R/) and
 #   OUT_DIR, PLINK2, GCTA, REML_ALGS, REML_MAXIT from its config.
 
@@ -117,7 +118,7 @@ fit_gcta <- function(d, win, tmp) {
                            "--pheno", file.path(tmp, "y.phen"),
                            "--qcovar", file.path(tmp, "x.qcovar"),
                            "--reml-no-constrain", "--reml-alg", alg, "--reml-lrt", "2",
-                           "--reml-maxit", REML_MAXIT, "--thread-num", "1", "--out", out),
+                           "--reml-maxit", args$maxit %||% REML_MAXIT, "--thread-num", "1", "--out", out),
                    allow_fail = TRUE)
     if (res$status == 0 && file.exists(paste0(out, ".hsq"))) {
       # estimates get a _hat suffix: h2_mes / h2_rhy are the true values
@@ -131,7 +132,8 @@ fit_gcta <- function(d, win, tmp) {
       msg <- c(msg, sprintf("alg%d degenerate", alg)); next
     }
     if (DEBUG) message("---- GCTA alg ", alg, " output (last 30 lines):\n", paste(tail(res$output, 30), collapse = "\n"))
-    err <- trimws(grep("error", res$output, ignore.case = TRUE, value = TRUE))
+    err <- trimws(grep("^Error", res$output, value = TRUE))          # GCTA's own reason, e.g. not converged
+    if (!length(err)) err <- trimws(grep("error", res$output, ignore.case = TRUE, value = TRUE))
     msg <- c(msg, sprintf("alg%d failed%s", alg, if (length(err)) paste0(": ", tail(err, 1)) else ""))
   }
   # same columns as a successful fit: rows are appended to one CSV per scenario
