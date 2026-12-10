@@ -1,0 +1,68 @@
+# Simulation: rhythmic local h²
+
+This checks whether GCTA REML with $G$ and $G\circ T$, as fitted in the pipeline (step 04), recovers known $h^2_{mes}$ and $h^2_{rhy}$. It also checks whether calling genes rhythmic from expression shifts $\hat h^2$.
+
+The design follows PhenoCpp Simulator (Hivert et al. 2021, `github.com/vhivert/NonAddVar-AJHG-2021`, `PhenoCpp_Simulator/`): real genotypes, causal SNPs drawn uniformly, standardised genotypes, $N(0,1)$ effects, and every component rescaled to its exact realised variance. PhenoCpp has no rhythmic term, so the steps are reimplemented in R.
+
+## Model
+
+Additive model with each causal SNP's effect a cosinor in circadian time $\theta$:
+$$\beta_j(\theta) = b_j + \gamma^c_j\cos\theta + \gamma^s_j\sin\theta .$$
+Individual $i$ is observed once, at $\theta_i$. With $W_c$ the standardised genotypes of the $n_c$ causal SNPs, $c = (\cos\theta_i)$ and $s = (\sin\theta_i)$:
+$$y = A\cos(\theta - \phi) + \underbrace{W_cb}_{g} + \underbrace{c\circ(W_c\gamma^c) + s\circ(W_c\gamma^s)}_{r} + \varepsilon .$$
+With $b, \gamma^c, \gamma^s$ independent and iid, $\text{Var}(g) \propto G_c$ and $\text{Var}(r) \propto G_c\circ T$, where $T = cc' + ss'$ and $G_c$ is the GRM of the causal SNPs. $A\cos(\theta-\phi)$ lies in the span of the covariates $(\cos\theta, \sin\theta)$, so it cannot change $\hat h^2$ under the fitted model. It acts as a negative control, and it sets which genes the expression test calls rhythmic.
+
+## One replicate (one gene)
+
+1. **Seed:** `set.seed(1e5 * scenario + rep)`.
+2. **Gene:** draw one gene uniformly from step 02's `genes.tsv` among those with at least 20 window SNPs. Extract its window, [start − 1 Mb, end + 1 Mb], from step 01's `genotypes/chr<c>` (all donors, MAF > 0.05) with plink2.
+3. **GRM:** run `gcta --make-grm` on all window SNPs, as step 04.
+4. **Causal SNPs:** draw $n_c$ window SNPs uniformly. Export their allele counts and standardise them as $(x - 2\hat p)/\sqrt{2\hat p(1-\hat p)}$ with the sample $\hat p$. A missing genotype becomes 0 and a monomorphic SNP is dropped (PhenoCpp).
+5. **Phases:** $\theta_i \sim U(0, 2\pi)$ per donor and $\phi \sim U(0, 2\pi)$ per gene.
+6. **Effects:** $b, \gamma^c, \gamma^s \sim N(0, I_{n_c})$.
+7. **Rescaling** to exact realised variance (centred, divisor $N$; PhenoCpp's `coeff * sqrt(h/var)`):
+   - $g = W_cb$ to $h^2_{mes}$;
+   - $r = c\circ(W_c\gamma^c) + s\circ(W_c\gamma^s)$ to $h^2_{rhy}$;
+   - $\varepsilon \sim N(0, I)$ to $1 - h^2_{mes} - h^2_{rhy}$.
+8. **Phenotype:** $y = A\cos(\theta - \phi) + g + r + \varepsilon$.
+9. **Expression rhythm test:** OLS F test of $y \sim 1$ against $y \sim 1 + \cos\theta + \sin\theta$.
+10. **Fit:** GCTA REML as step 04: $G$ and $G\circ T$ (`rhythmic_kernel()`), $(\cos\theta, \sin\theta)$ as qcovar, `--reml-no-constrain --reml-lrt 2`, algorithms 0/1/2 in turn, and the same degeneracy rule.
+
+## Scenarios
+
+5 × 6 × 6 × 3 = **540**, one SLURM array task each, $R$ replicates per task (`SIM_REPS`, default 200).
+
+| factor | values |
+|---|---|
+| $h^2_{mes}$ | 0, 0.05, 0.10, 0.15, 0.20 |
+| $h^2_{rhy}$ | 0, 0.02, 0.04, 0.06, 0.08, 0.10 |
+| $A$ | 0, 0.1, 0.2, 0.3, 0.4, 0.5 (the rhythm explains $A^2/2$ of $V_p = 1$) |
+| $n_c$ | 1, 10, 20 |
+
+## Outputs (`<OUT_DIR>/sim_rhythmic/`)
+
+- `tasks/scenario_XXX.csv`: one row per replicate. Columns: gene, number of window SNPs, causal SNPs, $p$ of the expression test, GCTA estimates, LRT, status.
+- `all_fits.csv`.
+- `summary_by_scenario.csv`, per scenario:
+  - bias, SD and mean SE of both $\hat h^2$;
+  - rejection rate of $p_{rhy} < 0.05$, with $p_{rhy} = 1 - \Phi(\text{sign}(\hat h^2_{rhy})\sqrt{\text{LRT}})$;
+  - mean $\hat h^2$ for replicates called rhythmic ($p < 0.05/R$) and for the rest.
+- `estimate_vs_truth.pdf`: mean estimate against truth, by $n_c$ and $A$.
+
+## Running on Bunya (from `simulation/slurm/`)
+
+The scripts use the pipeline's helpers (`Code/R/`), `Code/slurm/common.sh` and `Code/config.R`.
+
+```
+# list scenarios
+cd ../ && Rscript sim_rhythmic.R --list=1 && cd slurm
+mkdir -p logs
+# time one scenario with 10 replicates, in a separate output folder
+SIM_REPS=10 SIM_OUT=/scratch/user/uqschauq/rhyh2/wheeler2016/sim_rhythmic_test sbatch --array=540 --time=1:00:00 sim_rhythmic.slurm
+# full run (set SIM_REPS and --time from the test)
+sbatch sim_rhythmic.slurm
+# merge
+cd ../ && Rscript sim_rhythmic.R --combine=1
+```
+
+Round 2 (not implemented): CHIRAL-sized phase error, phases drawn from empirical CHIRAL distributions, and non-isotropic (amplitude-only or phase-only) effects.
