@@ -149,19 +149,32 @@ if (!is.null(args$task)) {
     filter(n_snps_local >= max(scen$n_causal))
   tmp <- file.path(Sys.getenv("TMPDIR", tempdir()), sprintf("rhyh2_sim_%03d_%d", i, Sys.getpid()))
   dir.create(tmp, recursive = TRUE, showWarnings = FALSE)
-  res <- map(seq_len(REPS), \(r) {
+  # one row appended per finished replicate, so a resubmitted task resumes where it stopped
+  partial <- paste0(out_file, ".partial")
+  done <- if (file.exists(partial)) read_csv(partial, show_col_types = FALSE, progress = FALSE,
+                                             col_types = cols(message = "c", chr = "c", causal = "c"))$rep
+          else integer(0)
+  if (length(done)) message("Resuming: ", length(done), " replicate(s) already in ", partial)
+  for (r in setdiff(seq_len(REPS), done)) {
+    t0 <- Sys.time()
     set.seed(1e5 * i + r)
     g   <- genes[sample(nrow(genes), 1), ]
     win <- load_window(g, s$n_causal, tmp)
     d   <- simulate_one(s, win)
-    bind_cols(s, rep = r, gene_id = g$gene_id, chr = g$chr, n_snps = win$n_snps,
-              n_causal_used = d$n_c_used, causal = paste(win$causal, collapse = ";"),
-              p_rhythm_expr = rhythm_p(d$y, d$theta), fit_gcta(d, win, tmp))
-  }) |> list_rbind()
+    row <- bind_cols(s, rep = r, gene_id = g$gene_id, chr = g$chr, n_snps = win$n_snps,
+                     n_causal_used = d$n_c_used, causal = paste(win$causal, collapse = ";"),
+                     p_rhythm_expr = rhythm_p(d$y, d$theta), fit_gcta(d, win, tmp))
+    write_csv(row, partial, append = file.exists(partial))
+    message(format(Sys.time(), "%H:%M:%S"), " rep ", r, "/", REPS, " ", g$gene_id, " (", win$n_snps,
+            " SNPs): ", row$status, ", alg ", row$reml_alg,
+            if (!is.na(row$message)) paste0(" [", row$message, "]"), ", ",
+            round(as.numeric(difftime(Sys.time(), t0, units = "secs"))), " s")
+  }
   unlink(tmp, recursive = TRUE)
-  write_csv(res, paste0(out_file, ".partial"))
-  file.rename(paste0(out_file, ".partial"), out_file)
-  message("Wrote ", out_file, ": ", sum(res$status == "ok"), "/", REPS, " fits ok")
+  res <- read_csv(partial, show_col_types = FALSE, progress = FALSE,
+                  col_types = cols(message = "c", chr = "c", causal = "c"))
+  file.rename(partial, out_file)
+  message("Wrote ", out_file, ": ", sum(res$status == "ok"), "/", nrow(res), " fits ok")
   quit(save = "no")
 }
 
