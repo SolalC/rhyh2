@@ -21,6 +21,7 @@
 #   Rscript sim_rhythmic.R --task=<i>        one scenario (SLURM array task)
 #   Rscript sim_rhythmic.R --combine=1       merge and summarise
 #   Rscript sim_rhythmic.R --list=1          print the scenario table
+#   Rscript sim_rhythmic.R --task=<i> --rep=<r>  rerun one replicate (same seed), print GCTA output
 # Options: --reps=<n> (default 500), --out=<folder> (default <OUT_DIR>/sim_rhythmic),
 #   env RHYH2_CONFIG (default ../Code/config.R). Uses the pipeline's helpers (Code/R/) and
 #   OUT_DIR, PLINK2, GCTA, REML_ALGS, REML_MAXIT from its config.
@@ -33,6 +34,7 @@ load_config()
 args <- parse_args()
 
 REPS    <- as.integer(args$reps %||% 500)
+DEBUG   <- !is.null(args[["rep"]])  # --task=<i> --rep=<r>: rerun one replicate, print GCTA output, write nothing
 out_dir <- args$out %||% file.path(OUT_DIR, "sim_rhythmic")
 dir.create(file.path(out_dir, "tasks"), recursive = TRUE, showWarnings = FALSE)
 p <- out_paths(OUT_DIR)
@@ -128,7 +130,9 @@ fit_gcta <- function(d, win, tmp) {
                               message = if (length(msg)) paste(msg, collapse = " | ") else NA_character_))
       msg <- c(msg, sprintf("alg%d degenerate", alg)); next
     }
-    msg <- c(msg, sprintf("alg%d failed", alg))
+    if (DEBUG) message("---- GCTA alg ", alg, " output (last 30 lines):\n", paste(tail(res$output, 30), collapse = "\n"))
+    err <- trimws(grep("error", res$output, ignore.case = TRUE, value = TRUE))
+    msg <- c(msg, sprintf("alg%d failed%s", alg, if (length(err)) paste0(": ", tail(err, 1)) else ""))
   }
   # same columns as a successful fit: rows are appended to one CSV per scenario
   tibble(h2_mes_hat = NA_real_, se_mes = NA_real_, h2_rhy_hat = NA_real_, se_rhy = NA_real_,
@@ -147,7 +151,7 @@ if (!is.null(args$task)) {
   if (i > nrow(scen)) { message("Task ", i, " > ", nrow(scen), " scenarios: nothing to do"); quit(save = "no") }
   s <- scen[i, ]
   out_file <- file.path(out_dir, "tasks", sprintf("scenario_%03d.csv", i))
-  if (file.exists(out_file)) { message(out_file, " exists: skipping"); quit(save = "no") }
+  if (file.exists(out_file) && !DEBUG) { message(out_file, " exists: skipping"); quit(save = "no") }
   message("Scenario ", i, ": ", paste(names(s), unlist(s), sep = "=", collapse = " "))
   genes <- read_tsv(file.path(p$genes, "genes.tsv"), col_types = cols(chr = "c"), progress = FALSE) |>
     filter(n_snps_local >= max(scen$n_causal))
@@ -155,11 +159,11 @@ if (!is.null(args$task)) {
   dir.create(tmp, recursive = TRUE, showWarnings = FALSE)
   # one row appended per finished replicate, so a resubmitted task resumes where it stopped
   partial <- paste0(out_file, ".partial")
-  done <- if (file.exists(partial)) read_csv(partial, show_col_types = FALSE, progress = FALSE,
+  done <- if (DEBUG) integer(0) else if (file.exists(partial)) read_csv(partial, show_col_types = FALSE, progress = FALSE,
                                              col_types = cols(message = "c", chr = "c", causal = "c"))$rep
           else integer(0)
   if (length(done)) message("Resuming: ", length(done), " replicate(s) already in ", partial)
-  for (r in setdiff(seq_len(REPS), done)) {
+  for (r in if (DEBUG) as.integer(args[["rep"]]) else setdiff(seq_len(REPS), done)) {
     t0 <- Sys.time()
     set.seed(1e5 * i + r)
     g   <- genes[sample(nrow(genes), 1), ]
@@ -168,6 +172,7 @@ if (!is.null(args$task)) {
     row <- bind_cols(s, rep = r, gene_id = g$gene_id, chr = g$chr, n_snps = win$n_snps,
                      n_causal_used = d$n_c_used, causal = paste(win$causal, collapse = ";"),
                      p_rhythm_expr = rhythm_p(d$y, d$theta), fit_gcta(d, win, tmp))
+    if (DEBUG) { print(as.data.frame(row)); message("Files kept in ", tmp); quit(save = "no") }
     write_csv(row, partial, append = file.exists(partial))
     message(format(Sys.time(), "%H:%M:%S"), " rep ", r, "/", REPS, " ", g$gene_id, " (", win$n_snps,
             " SNPs): ", row$status, ", alg ", row$reml_alg,
