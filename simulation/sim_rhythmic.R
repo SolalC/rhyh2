@@ -21,8 +21,8 @@
 #   Rscript sim_rhythmic.R --task=<i>        one scenario (SLURM array task)
 #   Rscript sim_rhythmic.R --combine=1       merge and summarise
 #   Rscript sim_rhythmic.R --list=1          print the scenario table
-# Settings (env, defaults): SIM_REPS 200, SIM_OUT <OUT_DIR>/sim_rhythmic,
-#   RHYH2_CONFIG ../Code/config.R. Uses the pipeline's helpers (Code/R/) and
+# Options: --reps=<n> (default 500), --out=<folder> (default <OUT_DIR>/sim_rhythmic),
+#   env RHYH2_CONFIG (default ../Code/config.R). Uses the pipeline's helpers (Code/R/) and
 #   OUT_DIR, PLINK2, GCTA, REML_ALGS, REML_MAXIT from its config.
 
 pipeline_dir <- normalizePath(file.path("..", "Code"))
@@ -32,8 +32,8 @@ if (!nzchar(Sys.getenv("RHYH2_CONFIG"))) Sys.setenv(RHYH2_CONFIG = file.path(pip
 load_config()
 args <- parse_args()
 
-REPS    <- as.integer(Sys.getenv("SIM_REPS", 200))
-out_dir <- Sys.getenv("SIM_OUT", file.path(OUT_DIR, "sim_rhythmic"))
+REPS    <- as.integer(args$reps %||% 500)
+out_dir <- args$out %||% file.path(OUT_DIR, "sim_rhythmic")
 dir.create(file.path(out_dir, "tasks"), recursive = TRUE, showWarnings = FALSE)
 p <- out_paths(OUT_DIR)
 
@@ -191,8 +191,10 @@ write_csv(all_fits, file.path(out_dir, "all_fits.csv"))
 
 ok <- all_fits |>
   filter(status == "ok") |>
+  group_by(scenario) |>
   mutate(p_rhy = pnorm(sign(h2_rhy_hat) * sqrt(pmax(lrt, 0)), lower.tail = FALSE),
-         rhythmic_expr = p_rhythm_expr < 0.05 / REPS)   # Bonferroni over a scenario's replicates
+         rhythmic_expr = p_rhythm_expr < 0.05 / n()) |>   # Bonferroni over a scenario's replicates
+  ungroup()
 
 summ <- ok |>
   group_by(scenario, h2_mes, h2_rhy, A, n_causal) |>

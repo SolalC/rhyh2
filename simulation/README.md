@@ -30,7 +30,7 @@ With $b, \gamma^c, \gamma^s$ independent and iid, $\text{Var}(g) \propto G_c$ an
 
 ## Scenarios
 
-5 × 6 × 6 × 3 = **540**, one SLURM array task each, $R$ replicates per task (`SIM_REPS`, default 200).
+5 × 6 × 6 × 3 = **540**, one SLURM array task each, $R$ replicates per task (`--reps`, default 500).
 
 | factor | values |
 |---|---|
@@ -57,9 +57,9 @@ The scripts use the pipeline's helpers (`Code/R/`), `Code/slurm/common.sh` and `
 # list scenarios
 cd ../ && Rscript sim_rhythmic.R --list=1 && cd slurm
 mkdir -p logs
-# time one scenario with 10 replicates, in a separate output folder
-SIM_REPS=10 SIM_OUT=/scratch/user/uqschauq/rhyh2/wheeler2016/sim_rhythmic_test sbatch --array=540 --time=1:00:00 sim_rhythmic.slurm
-# full run (set SIM_REPS and --time from the test)
+# test: 10 replicates of scenarios 1, 200 and 540, in a separate output folder
+sbatch --array=1,200,540 --time=1:00:00 sim_rhythmic.slurm --reps=10 --out=/scratch/user/uqschauq/rhyh2/wheeler2016/sim_rhythmic_test
+# full run: 500 replicates per scenario (default)
 sbatch sim_rhythmic.slurm
 # merge
 cd ../ && Rscript sim_rhythmic.R --combine=1
