@@ -195,24 +195,28 @@ summ <- ok |>
   mutate(bias_mes = mean_h2_mes - h2_mes, bias_rhy = mean_h2_rhy - h2_rhy, .after = n_ok)
 write_csv(summ, file.path(out_dir, "summary_by_scenario.csv"))
 
-# mean estimate vs truth: one page per component, panels = n_causal x A
+# one page per scenario: boxplots of the per-replicate estimates of h2_mesor and
+# h2_rhy side by side, dotted line at each component's true value
 long <- ok |>
   pivot_longer(c(h2_mes_hat, h2_rhy_hat), names_to = "component", values_to = "estimate") |>
-  mutate(component = recode(component, h2_mes_hat = "h2_mesor", h2_rhy_hat = "h2_rhy"))
-pdf(file.path(out_dir, "estimate_vs_truth.pdf"), width = 14, height = 9)
-for (comp in c("h2_mesor", "h2_rhy")) {
-  x_var   <- if (comp == "h2_mesor") "h2_mes" else "h2_rhy"
-  col_var <- if (comp == "h2_mesor") "h2_rhy" else "h2_mes"
-  d <- filter(long, component == comp) |>
-    group_by(h2_mes, h2_rhy, A, n_causal) |>
-    summarise(mean = mean(estimate), se = sd(estimate) / sqrt(n()), .groups = "drop")
-  print(ggplot(d, aes(.data[[x_var]], mean, col = factor(.data[[col_var]]))) +
-          geom_abline(lty = 2) +
-          geom_pointrange(aes(ymin = mean - 1.96 * se, ymax = mean + 1.96 * se),
-                          position = position_dodge(width = 0.01), size = 0.15) +
-          facet_grid(paste("n_causal", n_causal) ~ paste("A", A)) + theme_minimal() +
-          labs(title = comp, x = paste("true", x_var), y = "mean estimate (95% Monte Carlo interval)",
-               col = col_var))
+  mutate(truth = if_else(component == "h2_mes_hat", h2_mes, h2_rhy),
+         component = factor(recode(component, h2_mes_hat = "h2_mesor", h2_rhy_hat = "h2_rhy"),
+                            levels = c("h2_mesor", "h2_rhy")),
+         x = as.integer(component))
+pdf(file.path(out_dir, "boxplots_by_scenario.pdf"), width = 5, height = 5)
+for (sc in sort(unique(long$scenario))) {
+  d <- filter(long, scenario == sc)
+  s <- distinct(d, h2_mes, h2_rhy, A, n_causal)
+  print(ggplot(d, aes(component, estimate)) +
+          geom_boxplot(outlier.size = 0.6, width = 0.6) +
+          geom_segment(data = distinct(d, component, x, truth),
+                       aes(x = x - 0.4, xend = x + 0.4, y = truth, yend = truth),
+                       lty = "dotted", colour = "red", linewidth = 0.7) +
+          theme_minimal() +
+          labs(title = sprintf("Scenario %d", sc),
+               subtitle = sprintf("h2_mes = %.2f, h2_rhy = %.2f, A = %.1f, n_causal = %d (%d fits)",
+                                  s$h2_mes, s$h2_rhy, s$A, s$n_causal, nrow(d) / 2),
+               x = NULL, y = "estimated h2 (one point per replicate)"))
 }
 invisible(dev.off())
-message("Wrote all_fits.csv, summary_by_scenario.csv and estimate_vs_truth.pdf to ", out_dir)
+message("Wrote all_fits.csv, summary_by_scenario.csv and boxplots_by_scenario.pdf to ", out_dir)

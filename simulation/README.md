@@ -47,7 +47,7 @@ With $b, \gamma^c, \gamma^s$ independent and iid, $\text{Var}(g) \propto G_c$ an
   - bias, SD and mean SE of both $\hat h^2$;
   - rejection rate of $p_{rhy} < 0.05$, with $p_{rhy} = 1 - \Phi(\text{sign}(\hat h^2_{rhy})\sqrt{\text{LRT}})$;
   - mean $\hat h^2$ for replicates called rhythmic ($p < 0.05/R$) and for the rest.
-- `estimate_vs_truth.pdf`: mean estimate against truth, by $n_c$ and $A$.
+- `boxplots_by_scenario.pdf`: one page per scenario, with boxplots of the per-replicate $\hat h^2_{mes}$ and $\hat h^2_{rhy}$ side by side and a dotted line at each true value.
 
 ## Running on Bunya (from `simulation/slurm/`)
 
