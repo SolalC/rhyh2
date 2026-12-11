@@ -11,7 +11,7 @@
 # Also tests the rhythmic - other difference pooled over tissues
 # (inverse-variance) at each threshold, observed and permuted.
 #
-# Two modes (from Code/, after rhythm_vs_h2.R --combine):
+# Two modes (from Code/, after the rhythm_vs_h2.R --tissue-index tasks):
 #   Rscript rhythm_vs_h2_null.R --genes=1
 #       writes summary/rhythm_vs_h2/perm_genes.txt: genes with expression-rhythm
 #       p < 1e-3 in any tissue, plus a random 10% of the others (seed SEED).
@@ -19,7 +19,7 @@
 #   Rscript rhythm_vs_h2_null.R
 #       reads every results/<label>/perm<n>/chunk_*.tsv of the GCTA rhythmic run
 #       (label from RHYH2_CONFIG, so use config_perm_rhythm.R here too) and the
-#       observed GCTA fits used by rhythm_vs_h2.R; writes to summary/rhythm_vs_h2/:
+#       observed GCTA fits (per_gene_h2.tsv.gz, as rhythm_vs_h2.R); writes to summary/rhythm_vs_h2/:
 #         null_per_gene.csv          per gene x tissue x source
 #         null_by_threshold.csv      mean h2_rhy and h2_mesor by group, threshold, source
 #         null_pooled_difference.csv rhythmic - other pooled over tissues, by threshold and source
@@ -32,10 +32,20 @@ load_config()
 suppressPackageStartupMessages(library(ggplot2))
 args <- parse_args()
 rvh <- file.path(OUT_DIR, "summary", "rhythm_vs_h2")
-obs_file <- file.path(rvh, "per_gene_rhythm_h2.csv")
-if (!file.exists(obs_file)) stop(obs_file, " not found: run rhythm_vs_h2.R --combine first")
-obs <- read_csv(obs_file, show_col_types = FALSE, progress = FALSE,
-                col_select = c(tissue, gene_id, h2_rhy, h2_local, p_lrt_expr))
+# observed GCTA fits (as rhythm_vs_h2.R: env GCTA_SUMMARY, default the observed
+# peer_rhythm GCTA run) joined with the expression rhythm tests (tissues/*.csv)
+gcta_file <- Sys.getenv("GCTA_SUMMARY", unset = file.path(
+  OUT_DIR, "summary", "local_rhythmic", "peer_rhythm", "observed", "per_gene_h2.tsv.gz"))
+rt_files <- list.files(file.path(rvh, "tissues"), "\\.csv$", full.names = TRUE)
+if (!length(rt_files)) stop("No rhythm tests in ", file.path(rvh, "tissues"), ": run rhythm_vs_h2.R --tissue-index first")
+rt <- map(rt_files, \(f) read_csv(f, show_col_types = FALSE, progress = FALSE, col_select = c(tissue, gene_id, p_lrt))) |>
+  list_rbind()
+obs <- read_tsv(gcta_file, progress = FALSE, col_select = any_of(c("tissue", "mode", "gene_id", "status", "h2_local", "h2_rhy", "lrt")),
+                col_types = cols(tissue = "c", mode = "c", gene_id = "c", status = "c", .default = "d")) |>
+  filter(mode == "unconstrained", status == "ok", !is.na(h2_rhy), !is.na(lrt)) |>
+  inner_join(rename(rt, p_lrt_expr = p_lrt), by = c("tissue", "gene_id")) |>
+  select(tissue, gene_id, h2_rhy, h2_local, p_lrt_expr)
+message("Observed: ", nrow(obs), " GCTA fits with a rhythm test, ", n_distinct(obs$tissue), " tissues (", gcta_file, ")")
 
 # ---- gene list for the permutation run ----------------------------------------
 if (!is.null(args$genes)) {
@@ -52,9 +62,10 @@ if (!is.null(args$genes)) {
 }
 
 # ---- permuted fits ---------------------------------------------------------------
-perm_dirs <- list.dirs(dirname(out_paths(OUT_DIR, run_label(1))$results), recursive = FALSE)
-perm_dirs <- perm_dirs[grepl("/perm\\d+$", perm_dirs)]
-if (!length(perm_dirs)) message("No perm<n> results next to ", out_paths(OUT_DIR, run_label(1))$results,
+perm_root <- file.path(OUT_DIR, "results", dirname(run_label(1)))   # results/<model>/<cov source>[/<engine>]
+perm_dirs <- list.dirs(perm_root, recursive = FALSE)
+perm_dirs <- perm_dirs[grepl("/perm\\d+$", perm_dirs) & dir.exists(perm_dirs)]
+if (!length(perm_dirs)) message("No perm<n> results in ", perm_root,
                                 ": observed curves and pooled test only")
 perm <- map(perm_dirs, \(d) {
   files <- list.files(d, "^chunk_\\d+\\.tsv$", full.names = TRUE)
