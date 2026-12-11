@@ -23,6 +23,7 @@
 #   Rscript sim_rhythmic.R --list=1          print the scenario table
 #   Rscript sim_rhythmic.R --task=<i> --rep=<r>  rerun one replicate (same seed), print GCTA output
 # Options: --reps=<n> (default 500), --out=<folder> (default <OUT_DIR>/sim_rhythmic),
+#   --n=<donors> (random subset of donors per replicate, e.g. a tissue's size; default all),
 #   --maxit=<n> (GCTA --reml-maxit; default REML_MAXIT from config),
 #   env RHYH2_CONFIG (default ../Code/config.R). Uses the pipeline's helpers (Code/R/) and
 #   OUT_DIR, PLINK2, GCTA, REML_ALGS, REML_MAXIT from its config.
@@ -36,6 +37,7 @@ args <- parse_args()
 
 REPS    <- as.integer(args$reps %||% 500)
 DEBUG   <- !is.null(args[["rep"]])  # --task=<i> --rep=<r>: rerun one replicate, print GCTA output, write nothing
+N_DONORS <- if (is.null(args[["n"]])) NA_integer_ else as.integer(args[["n"]])   # --n: donors drawn per replicate
 out_dir <- args$out %||% file.path(OUT_DIR, "sim_rhythmic")
 dir.create(file.path(out_dir, "tasks"), recursive = TRUE, showWarnings = FALSE)
 p <- out_paths(OUT_DIR)
@@ -84,6 +86,15 @@ load_window <- function(g, n_causal, tmp) {
   stopifnot(identical(raw$IID, K$ids$iid))
   X <- as.matrix(select(raw, -(FID:PHENOTYPE)))
   list(K = K$K, ids = K$ids, X = X, n_snps = nrow(bim), causal = causal)
+}
+
+# --n: a random subset of donors per replicate, as a tissue's donors are a subset of
+# the genotyped donors (the GRM is still built from all donors, as in step 04)
+subsample_window <- function(win, n) {
+  if (is.na(n) || n >= nrow(win$X)) return(win)
+  idx <- sort(sample(nrow(win$X), n))
+  win$K <- win$K[idx, idx]; win$ids <- win$ids[idx, ]; win$X <- win$X[idx, , drop = FALSE]
+  win
 }
 
 simulate_one <- function(s, win) {
@@ -143,6 +154,20 @@ fit_gcta <- function(d, win, tmp) {
          status = "failed", reml_alg = NA_real_, message = paste(msg, collapse = " | "))
 }
 
+# Haseman-Elston regression: closed form, so every replicate gets an estimate (no
+# convergence, no selection). y is residualised on intercept, cos, sin and scaled
+# to variance 1, so the slopes are h2 on the same scale as GCTA's (sigma2 / Vp).
+# Products y_i y_j (i < j) regressed on G_ij and (G o T)_ij, with an intercept.
+he_fit <- function(d, win) {
+  X  <- cbind(1, cos(d$theta), sin(d$theta))
+  yr <- drop(lm.fit(X, d$y)$residuals)
+  yr <- yr / sqrt(mean(yr^2))
+  off <- upper.tri(win$K)
+  Z <- cbind(1, win$K[off], rhythmic_kernel(win$K, d$theta, period = 2 * pi)[off])
+  b <- solve(crossprod(Z), crossprod(Z, tcrossprod(yr)[off]))
+  tibble(h2_mes_he = b[2], h2_rhy_he = b[3])
+}
+
 rhythm_p <- function(y, theta) {
   anova(lm(y ~ 1), lm(y ~ cos(theta) + sin(theta)))$`Pr(>F)`[2]
 }
@@ -169,11 +194,12 @@ if (!is.null(args$task)) {
     t0 <- Sys.time()
     set.seed(1e5 * i + r)
     g   <- genes[sample(nrow(genes), 1), ]
-    win <- load_window(g, s$n_causal, tmp)
+    win <- subsample_window(load_window(g, s$n_causal, tmp), N_DONORS)
     d   <- simulate_one(s, win)
     row <- bind_cols(s, rep = r, gene_id = g$gene_id, chr = g$chr, n_snps = win$n_snps,
                      n_causal_used = d$n_c_used, causal = paste(win$causal, collapse = ";"),
-                     p_rhythm_expr = rhythm_p(d$y, d$theta), fit_gcta(d, win, tmp))
+                     n_donors = nrow(win$X), p_rhythm_expr = rhythm_p(d$y, d$theta), he_fit(d, win),
+                     fit_gcta(d, win, tmp))
     if (DEBUG) { print(as.data.frame(row)); message("Files kept in ", tmp); quit(save = "no") }
     write_csv(row, partial, append = file.exists(partial))
     message(format(Sys.time(), "%H:%M:%S"), " rep ", r, "/", REPS, " ", g$gene_id, " (", win$n_snps,
@@ -218,30 +244,50 @@ summ <- ok |>
             h2_rhy_rhythmic = mean(h2_rhy_hat[rhythmic_expr]), h2_rhy_other = mean(h2_rhy_hat[!rhythmic_expr]),
             .groups = "drop") |>
   left_join(count(all_fits, scenario, name = "n_reps"), by = "scenario") |>
-  mutate(bias_mes = mean_h2_mes - h2_mes, bias_rhy = mean_h2_rhy - h2_rhy, .after = n_ok)
+  mutate(bias_mes = mean_h2_mes - h2_mes, bias_rhy = mean_h2_rhy - h2_rhy, .after = n_ok) |>
+  mutate(pct_failed = 100 * (1 - n_ok / n_reps), .after = n_ok)
+# HE on every replicate, and on the replicates where REML converged: if REML's
+# failures are a selection, HE's mean differs between the two
+if ("h2_mes_he" %in% names(all_fits)) {
+  summ <- summ |>
+    left_join(all_fits |> group_by(scenario) |>
+                summarise(n_donors = median(n_donors),
+                          mean_h2_mes_he = mean(h2_mes_he), sd_h2_mes_he = sd(h2_mes_he),
+                          mean_h2_rhy_he = mean(h2_rhy_he), sd_h2_rhy_he = sd(h2_rhy_he),
+                          mean_h2_mes_he_reml_ok = mean(h2_mes_he[status == "ok"]),
+                          mean_h2_rhy_he_reml_ok = mean(h2_rhy_he[status == "ok"]), .groups = "drop"),
+              by = "scenario") |>
+    mutate(bias_mes_he = mean_h2_mes_he - h2_mes, bias_rhy_he = mean_h2_rhy_he - h2_rhy, .after = bias_rhy)
+}
 write_csv(summ, file.path(out_dir, "summary_by_scenario.csv"))
 
 # one page per scenario: boxplots of the per-replicate estimates of h2_mesor and
 # h2_rhy side by side, dotted line at each component's true value
-long <- ok |>
-  pivot_longer(c(h2_mes_hat, h2_rhy_hat), names_to = "component", values_to = "estimate") |>
-  mutate(truth = if_else(component == "h2_mes_hat", h2_mes, h2_rhy),
-         component = factor(recode(component, h2_mes_hat = "h2_mesor", h2_rhy_hat = "h2_rhy"),
-                            levels = c("h2_mesor", "h2_rhy")),
+# REML: converged fits only; HE (if present): every replicate
+long <- bind_rows(
+  ok |> transmute(scenario, h2_mes, h2_rhy, A, n_causal, method = "REML (converged)", h2_mesor = h2_mes_hat, h2_rhy_est = h2_rhy_hat),
+  if ("h2_mes_he" %in% names(all_fits))
+    all_fits |> transmute(scenario, h2_mes, h2_rhy, A, n_causal, method = "HE (all)", h2_mesor = h2_mes_he, h2_rhy_est = h2_rhy_he)) |>
+  pivot_longer(c(h2_mesor, h2_rhy_est), names_to = "component", values_to = "estimate") |>
+  mutate(truth = if_else(component == "h2_mesor", h2_mes, h2_rhy),
+         component = factor(recode(component, h2_rhy_est = "h2_rhy"), levels = c("h2_mesor", "h2_rhy")),
+         method = factor(method, c("REML (converged)", "HE (all)")),
          x = as.integer(component))
 pdf(file.path(out_dir, "boxplots_by_scenario.pdf"), width = 5, height = 5)
 for (sc in sort(unique(long$scenario))) {
   d <- filter(long, scenario == sc)
   s <- distinct(d, h2_mes, h2_rhy, A, n_causal)
-  print(ggplot(d, aes(component, estimate)) +
-          geom_boxplot(outlier.size = 0.6, width = 0.6) +
-          geom_segment(data = distinct(d, component, x, truth),
+  n_reml <- sum(d$method == "REML (converged)") / 2
+  print(ggplot(d, aes(component, estimate, fill = method)) +
+          geom_boxplot(outlier.size = 0.6, width = 0.6, position = position_dodge(width = 0.7)) +
+          scale_fill_manual(NULL, values = c("REML (converged)" = "white", "HE (all)" = "grey75"), drop = TRUE) +
+          geom_segment(data = distinct(d, component, x, truth), inherit.aes = FALSE,
                        aes(x = x - 0.4, xend = x + 0.4, y = truth, yend = truth),
                        lty = "dotted", colour = "red", linewidth = 0.7) +
-          theme_minimal() +
+          theme_minimal() + theme(legend.position = "top") +
           labs(title = sprintf("Scenario %d", sc),
-               subtitle = sprintf("h2_mes = %.2f, h2_rhy = %.2f, A = %.1f, n_causal = %d (%d fits)",
-                                  s$h2_mes, s$h2_rhy, s$A, s$n_causal, nrow(d) / 2),
+               subtitle = sprintf("h2_mes = %.2f, h2_rhy = %.2f, A = %.1f, n_causal = %d (%d REML fits converged)",
+                                  s$h2_mes, s$h2_rhy, s$A, s$n_causal, n_reml),
                x = NULL, y = "estimated h2 (one point per replicate)"))
 }
 invisible(dev.off())

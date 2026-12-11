@@ -16,7 +16,7 @@ With $b, \gamma^c, \gamma^s$ independent and iid, $\text{Var}(g) \propto G_c$ an
 
 1. **Seed:** `set.seed(1e5 * scenario + rep)`.
 2. **Gene:** draw one gene uniformly from step 02's `genes.tsv` among those with at least 20 window SNPs. Extract its window, [start − 1 Mb, end + 1 Mb], from step 01's `genotypes/chr<c>` (all donors, MAF > 0.05) with plink2.
-3. **GRM:** run `gcta --make-grm` on all window SNPs, as step 04.
+3. **GRM:** run `gcta --make-grm` on all window SNPs, as step 04. With `--n=<donors>`, a random subset of $n$ donors is then kept (rows and columns of $G$, and their genotypes), as a tissue's donors are a subset of the genotyped donors.
 4. **Causal SNPs:** draw $n_c$ window SNPs uniformly. Export their allele counts and standardise them as $(x - 2\hat p)/\sqrt{2\hat p(1-\hat p)}$ with the sample $\hat p$. A missing genotype becomes 0 and a monomorphic SNP is dropped (PhenoCpp).
 5. **Phases:** $\theta_i \sim U(0, 2\pi)$ per donor and $\phi \sim U(0, 2\pi)$ per gene.
 6. **Effects:** $b, \gamma^c, \gamma^s \sim N(0, I_{n_c})$.
@@ -27,6 +27,7 @@ With $b, \gamma^c, \gamma^s$ independent and iid, $\text{Var}(g) \propto G_c$ an
 8. **Phenotype:** $y = A\cos(\theta - \phi) + g + r + \varepsilon$.
 9. **Expression rhythm test:** OLS F test of $y \sim 1$ against $y \sim 1 + \cos\theta + \sin\theta$.
 10. **Fit:** GCTA REML as step 04: $G$ and $G\circ T$ (`rhythmic_kernel()`), $(\cos\theta, \sin\theta)$ as qcovar, `--reml-no-constrain --reml-lrt 2`, algorithms 0/1/2 in turn, and the same degeneracy rule.
+11. **Haseman–Elston:** $y$ residualised on $(1, \cos\theta, \sin\theta)$ and scaled to variance 1; the products $\tilde y_i\tilde y_j$ ($i<j$) regressed on $G_{ij}$ and $(G\circ T)_{ij}$ with an intercept. Closed form, so every replicate has an estimate, including those where REML fails.
 
 ## Scenarios
 
@@ -46,8 +47,9 @@ With $b, \gamma^c, \gamma^s$ independent and iid, $\text{Var}(g) \propto G_c$ an
 - `summary_by_scenario.csv`, per scenario:
   - bias, SD and mean SE of both $\hat h^2$;
   - rejection rate of $p_{rhy} < 0.05$, with $p_{rhy} = 1 - \Phi(\text{sign}(\hat h^2_{rhy})\sqrt{\text{LRT}})$;
-  - mean $\hat h^2$ for replicates called rhythmic ($p < 0.05/R$) and for the rest.
-- `boxplots_by_scenario.pdf`: one page per scenario, with boxplots of the per-replicate $\hat h^2_{mes}$ and $\hat h^2_{rhy}$ side by side and a dotted line at each true value.
+  - mean $\hat h^2$ for replicates called rhythmic ($p < 0.05/R$) and for the rest;
+  - % of REML fits failed; HE mean and SD over all replicates, and HE mean over the replicates where REML converged (a difference between the two shows that REML failures select replicates).
+- `boxplots_by_scenario.pdf`: one page per scenario, with boxplots of the per-replicate $\hat h^2_{mes}$ and $\hat h^2_{rhy}$ side by side (REML converged fits in white, HE on all replicates in grey) and a dotted line at each true value.
 
 ## Running on Bunya (from `simulation/slurm/`)
 
