@@ -126,6 +126,12 @@ if (nrow(perm)) {
   print(as.data.frame(tissue_means |> group_by(source) |>
                         summarise(n_tissues = n(), mean_h2_rhy = mean(mean_rhy), mean_h2_mes = mean(mean_mes),
                                   median_pct_failed = median(pct_failed))), digits = 3)
+  # if dropped failures cause the null bias, permuted tissue means rise with the tissue's failure rate
+  message("Permuted tissue means vs % failed fits and n (Spearman rho across tissues):")
+  rho <- \(x, y) { ok <- !is.na(x) & !is.na(y); if (sum(ok) < 3) NA_real_ else cor(x[ok], y[ok], method = "spearman") }
+  print(as.data.frame(tissue_means |> filter(startsWith(source, "permuted")) |> group_by(source) |>
+                        summarise(rho_rhy_failed = rho(mean_rhy, pct_failed), rho_mes_failed = rho(mean_mes, pct_failed),
+                                  rho_rhy_n = rho(mean_rhy, n), rho_failed_n = rho(pct_failed, n))), digits = 2)
 }
 
 # ---- threshold curves --------------------------------------------------------
@@ -187,7 +193,7 @@ print(ggplot(pooled, aes(level, diff, colour = source, group = source)) +
         theme_minimal(base_size = 12) + theme(legend.position = "top", legend.title = element_blank()))
 if (nrow(perm)) for (comp in c("rhy", "mes")) {
   d <- tissue_means |> mutate(m = .data[[paste0("mean_", comp)]], se = .data[[paste0("se_", comp)]],
-                              tissue = fct_reorder(paste0(tissue, " (", n, ")"), n))
+                              tissue = reorder(paste0(tissue, " (", n, ")"), n))
   print(ggplot(d, aes(tissue, m, colour = source)) +
           geom_hline(yintercept = 0, linetype = "dashed") +
           geom_pointrange(aes(ymin = m - se, ymax = m + se), position = position_dodge(width = 0.6), size = 0.2) +
