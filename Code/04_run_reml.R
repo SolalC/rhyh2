@@ -48,8 +48,14 @@ if (nrow(genes) < 2) {
        nrow(genes), " are in both. Check genes.tsv (step 02) and the n_genes column of tissues.tsv.")
 }
 if (!is.na(perm_seed)) {
-  set.seed(perm_seed)
-  genes <- genes |> slice_sample(prop = PERM_GENE_FRACTION) |> arrange(as.integer(chr), start)
+  # PERM_GENE_LIST (file of gene_ids, e.g. from rhythm_vs_h2_null.R --genes=1) replaces the random fraction
+  perm_list <- get0("PERM_GENE_LIST", ifnotfound = NA)
+  if (!is.na(perm_list)) {
+    genes <- genes |> filter(gene_id %in% read_lines(perm_list))
+  } else {
+    set.seed(perm_seed)
+    genes <- genes |> slice_sample(prop = PERM_GENE_FRACTION) |> arrange(as.integer(chr), start)
+  }
 }
 chunk_id <- cut(seq_len(nrow(genes)), breaks = min(N_CHUNKS, nrow(genes)), labels = FALSE)
 my_genes <- genes[chunk_id == chunk, ]
