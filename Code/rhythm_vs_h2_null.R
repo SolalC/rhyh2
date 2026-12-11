@@ -9,7 +9,7 @@
 # and the expression transformation are all kept. If the permuted curves also
 # dip for strongly rhythmic genes, the dip comes from the method, not genetics.
 # Also tests the rhythmic - other difference pooled over tissues
-# (inverse-variance) at each threshold, observed and permuted.
+# (within tissue, robust SE) at each threshold, observed and permuted.
 #
 # Two modes (from Code/, after the rhythm_vs_h2.R --tissue-index tasks):
 #   Rscript rhythm_vs_h2_null.R --genes=1
@@ -22,7 +22,8 @@
 #       observed GCTA fits (per_gene_h2.tsv.gz, as rhythm_vs_h2.R); writes to summary/rhythm_vs_h2/:
 #         null_per_gene.csv          per gene x tissue x source
 #         null_by_threshold.csv      mean h2_rhy and h2_mesor by group, threshold, source
-#         null_pooled_difference.csv rhythmic - other pooled over tissues, by threshold and source
+#         null_pooled_difference.csv rhythmic - other within tissue, pooled, by threshold and source;
+#                                    SD of h2_rhy for rhythmic and other genes
 #         null_threshold_curves.pdf  page 1: pooled differences; then one page per tissue
 # Fits kept as in rhythm_vs_h2.R: unconstrained, status ok, h2_rhy present.
 # Summaries only: no donor-level data.
@@ -108,34 +109,45 @@ by_thr <- per_gene |>
   ungroup()
 write_csv(by_thr, file.path(rvh, "null_by_threshold.csv"))
 
-# rhythmic - other per tissue, then inverse-variance pooled over tissues; the
-# Bonferroni threshold differs by tissue and is pooled as one level. Genes share
-# donors and phases within a tissue, so these SEs are optimistic.
-pooled <- by_thr |>
-  mutate(level = if_else(bonferroni, "Bonferroni", formatC(threshold, format = "g"))) |>
-  select(source, tissue, level, threshold, rhythmic, n_genes, mean_h2_rhy, se_rhy) |>
-  pivot_wider(names_from = rhythmic, values_from = c(n_genes, mean_h2_rhy, se_rhy)) |>
-  filter(n_genes_TRUE >= 3, n_genes_FALSE >= 3) |>
-  mutate(diff = mean_h2_rhy_TRUE - mean_h2_rhy_FALSE, se = sqrt(se_rhy_TRUE^2 + se_rhy_FALSE^2), w = 1 / se^2) |>
-  group_by(source, level) |>
-  summarise(threshold = min(threshold), n_tissues = n(), n_rhythmic = sum(n_genes_TRUE),
-            n_tissues_lower = sum(diff < 0),
-            pooled_diff = sum(w * diff) / sum(w), pooled_se = sqrt(1 / sum(w)),
-            q_het = sum(w * (diff - sum(w * diff) / sum(w))^2), .groups = "drop") |>
-  mutate(z = pooled_diff / pooled_se, p = 2 * pnorm(-abs(z)), p_het = pchisq(q_het, n_tissues - 1, lower.tail = FALSE)) |>
-  arrange(source, threshold)
+# rhythmic - other, pooled over tissues: OLS of h2_rhy on the rhythmic indicator
+# with tissue fixed effects (each tissue compared with itself), computed within
+# tissue (h2_rhy and the indicator centred per tissue), with a
+# heteroscedasticity-robust (HC1) SE. Small rhythmic groups get no weight of
+# their own SD, so a group of 3 genes with similar values cannot dominate.
+# Genes share donors and phases within a tissue, so the SE is still optimistic.
+# sd_rhythmic / sd_other: SD of h2_rhy around its tissue x group mean; a larger
+# SD for rhythmic genes means their estimates are noisier.
+lev_num <- c(1e-5, 1e-4, 1e-3, 0.01, 0.05, 0.1, 0.2)
+lev <- c("Bonferroni", formatC(lev_num, format = "g"))
+pg <- per_gene |> group_by(source, tissue) |> mutate(bonf = 0.05 / n()) |> ungroup()
+pooled <- map(lev, \(lv) {
+  pg |>
+    mutate(rhythmic = p_lrt_expr < if (lv == "Bonferroni") bonf else as.numeric(lv)) |>
+    group_by(source, tissue) |>
+    filter(any(rhythmic), any(!rhythmic)) |>
+    mutate(r = rhythmic - mean(rhythmic), h = h2_rhy - mean(h2_rhy)) |>
+    group_by(source, tissue, rhythmic) |>
+    mutate(dev = h2_rhy - mean(h2_rhy)) |>
+    group_by(source) |>
+    summarise(level = lv, n_tissues = n_distinct(tissue), n_rhythmic = sum(rhythmic), n_genes = n(),
+              diff = sum(r * h) / sum(r^2),
+              se = sqrt(sum(r^2 * (h - diff * r)^2) / sum(r^2)^2 * n() / (n() - n_tissues - 1)),
+              sd_rhythmic = sqrt(mean(dev[rhythmic]^2)), sd_other = sqrt(mean(dev[!rhythmic]^2)),
+              .groups = "drop")
+}) |>
+  list_rbind() |>
+  mutate(z = diff / se, p = 2 * pnorm(-abs(z)), level = factor(level, lev)) |>
+  arrange(source, level)
 write_csv(pooled, file.path(rvh, "null_pooled_difference.csv"))
-print(as.data.frame(select(pooled, source, level, n_tissues, n_rhythmic, n_tissues_lower, pooled_diff, pooled_se, p, p_het)),
-      digits = 3)
+print(as.data.frame(select(pooled, source, level, n_tissues, n_rhythmic, diff, se, p, sd_rhythmic, sd_other)), digits = 3)
 
 # ---- plots ---------------------------------------------------------------------
-lev <- c("Bonferroni", formatC(sort(unique(by_thr$threshold[!by_thr$bonferroni])), format = "g"))
 pdf(file.path(rvh, "null_threshold_curves.pdf"), width = 12, height = 6)
-print(ggplot(mutate(pooled, level = factor(level, lev)), aes(level, pooled_diff, colour = source, group = source)) +
+print(ggplot(pooled, aes(level, diff, colour = source, group = source)) +
         geom_hline(yintercept = 0, linetype = "dashed") +
-        geom_pointrange(aes(ymin = pooled_diff - pooled_se, ymax = pooled_diff + pooled_se),
+        geom_pointrange(aes(ymin = diff - se, ymax = diff + se),
                         position = position_dodge(width = 0.6)) +
-        labs(x = "expression rhythm threshold", y = "h2_rhy: rhythmic - other genes\n(pooled over tissues, +- SE)",
+        labs(x = "expression rhythm threshold", y = "h2_rhy: rhythmic - other genes\n(within tissue, pooled; +- robust SE)",
              title = "Rhythmic minus other genes: observed and genotype-permuted GCTA fits") +
         theme_minimal(base_size = 12) + theme(legend.position = "top", legend.title = element_blank()))
 for (t in sort(unique(by_thr$tissue))) {
