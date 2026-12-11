@@ -24,7 +24,9 @@
 #         null_by_threshold.csv      mean h2_rhy and h2_mesor by group, threshold, source
 #         null_pooled_difference.csv rhythmic - other within tissue, pooled, by threshold and source;
 #                                    SD of h2_rhy for rhythmic and other genes
-#         null_threshold_curves.pdf  page 1: pooled differences; then one page per tissue
+#         null_tissue_means.csv      per tissue: mean h2 observed vs permuted on the same genes, % failed fits
+#         null_threshold_curves.pdf  page 1: pooled differences; pages 2-3: tissue means of h2_rhy
+#                                    and h2_mesor, observed vs permuted; then one page per tissue
 # Fits kept as in rhythm_vs_h2.R: unconstrained, status ok, h2_rhy present.
 # Summaries only: no donor-level data.
 
@@ -41,9 +43,14 @@ rt_files <- list.files(file.path(rvh, "tissues"), "\\.csv$", full.names = TRUE)
 if (!length(rt_files)) stop("No rhythm tests in ", file.path(rvh, "tissues"), ": run rhythm_vs_h2.R --tissue-index first")
 rt <- map(rt_files, \(f) read_csv(f, show_col_types = FALSE, progress = FALSE, col_select = c(tissue, gene_id, p_lrt))) |>
   list_rbind()
-obs <- read_tsv(gcta_file, progress = FALSE, col_select = any_of(c("tissue", "mode", "gene_id", "status", "h2_local", "h2_rhy", "lrt")),
-                col_types = cols(tissue = "c", mode = "c", gene_id = "c", status = "c", .default = "d")) |>
-  filter(mode == "unconstrained", status == "ok", !is.na(h2_rhy), !is.na(lrt)) |>
+obs_all <- read_tsv(gcta_file, progress = FALSE, col_select = any_of(c("tissue", "mode", "gene_id", "status", "n", "h2_local", "h2_rhy", "lrt")),
+                    col_types = cols(tissue = "c", mode = "c", gene_id = "c", status = "c", .default = "d")) |>
+  filter(mode == "unconstrained")
+tissue_n <- obs_all |> group_by(tissue) |> summarise(n = if ("n" %in% names(obs_all)) median(n, na.rm = TRUE) else NA_real_)
+fit_status <- obs_all |> group_by(tissue) |>
+  summarise(source = "observed", n_fits = n(), n_failed = sum(status != "ok" | is.na(h2_rhy)), .groups = "drop")
+obs <- obs_all |>
+  filter(status == "ok", !is.na(h2_rhy), !is.na(lrt)) |>
   inner_join(rename(rt, p_lrt_expr = p_lrt), by = c("tissue", "gene_id")) |>
   select(tissue, gene_id, h2_rhy, h2_local, p_lrt_expr)
 message("Observed: ", nrow(obs), " GCTA fits with a rhythm test, ", n_distinct(obs$tissue), " tissues (", gcta_file, ")")
@@ -77,8 +84,14 @@ perm <- map(perm_dirs, \(d) {
     mutate(source = paste("permuted,", basename(d)))
 }) |> list_rbind(ptype = tibble(tissue = character(), mode = character(), gene_id = character(), status = character(),
                                 h2_local = double(), h2_rhy = double(), source = character()))
-if (nrow(perm)) print(as.data.frame(count(perm, source, ok = status == "ok" & mode == "unconstrained" & !is.na(h2_rhy))))
-perm <- perm |> filter(mode == "unconstrained", status == "ok", !is.na(h2_rhy)) |> select(source, tissue, gene_id, h2_rhy, h2_local)
+# failed unconstrained fits are dropped (as in the observed analysis); count them,
+# since dropping failures that concentrate in the low tail biases a mean upwards
+perm <- filter(perm, mode == "unconstrained")
+fit_status <- bind_rows(fit_status, perm |> group_by(source, tissue) |>
+                          summarise(n_fits = n(), n_failed = sum(status != "ok" | is.na(h2_rhy)), .groups = "drop"))
+print(as.data.frame(fit_status |> group_by(source) |>
+                      summarise(n_fits = sum(n_fits), n_failed = sum(n_failed), pct_failed = 100 * n_failed / n_fits)), digits = 3)
+perm <- perm |> filter(status == "ok", !is.na(h2_rhy)) |> select(source, tissue, gene_id, h2_rhy, h2_local)
 
 calls <- select(obs, tissue, gene_id, p_lrt_expr)
 per_gene <- bind_rows(
@@ -92,6 +105,28 @@ per_gene <- bind_rows(
 if (nrow(perm)) per_gene <- bind_rows(per_gene, per_gene |> filter(source == "observed") |>
                         semi_join(perm, by = c("tissue", "gene_id")) |> mutate(source = "observed, permuted genes"))
 write_csv(per_gene, file.path(rvh, "null_per_gene.csv"))
+
+# ---- per-tissue means: observed vs permuted, same genes ------------------------
+# Is the tissue mean h2 above what genotype-permuted data give? The permuted mean
+# is the null bias of the whole procedure (REML, dropped failures, phase,
+# covariates) at that tissue's n.
+tissue_means <- per_gene |>
+  filter(source != "observed") |>
+  group_by(source, tissue) |>
+  summarise(n_genes = n(), mean_rhy = mean(h2_rhy), se_rhy = sd(h2_rhy) / sqrt(n()),
+            mean_mes = mean(h2_local), se_mes = sd(h2_local) / sqrt(n()), .groups = "drop") |>
+  left_join(fit_status |> mutate(source = if_else(source == "observed", "observed, permuted genes", source)) |>
+              mutate(pct_failed = 100 * n_failed / n_fits) |> select(source, tissue, n_fits, pct_failed),
+            by = c("source", "tissue")) |>
+  left_join(tissue_n, by = "tissue") |>
+  arrange(n, tissue, source)
+write_csv(tissue_means, file.path(rvh, "null_tissue_means.csv"))
+if (nrow(perm)) {
+  message("Mean over tissues of the tissue means (observed on permuted genes vs permuted):")
+  print(as.data.frame(tissue_means |> group_by(source) |>
+                        summarise(n_tissues = n(), mean_h2_rhy = mean(mean_rhy), mean_h2_mes = mean(mean_mes),
+                                  median_pct_failed = median(pct_failed))), digits = 3)
+}
 
 # ---- threshold curves --------------------------------------------------------
 by_thr <- per_gene |>
@@ -150,6 +185,17 @@ print(ggplot(pooled, aes(level, diff, colour = source, group = source)) +
         labs(x = "expression rhythm threshold", y = "h2_rhy: rhythmic - other genes\n(within tissue, pooled; +- robust SE)",
              title = "Rhythmic minus other genes: observed and genotype-permuted GCTA fits") +
         theme_minimal(base_size = 12) + theme(legend.position = "top", legend.title = element_blank()))
+if (nrow(perm)) for (comp in c("rhy", "mes")) {
+  d <- tissue_means |> mutate(m = .data[[paste0("mean_", comp)]], se = .data[[paste0("se_", comp)]],
+                              tissue = fct_reorder(paste0(tissue, " (", n, ")"), n))
+  print(ggplot(d, aes(tissue, m, colour = source)) +
+          geom_hline(yintercept = 0, linetype = "dashed") +
+          geom_pointrange(aes(ymin = m - se, ymax = m + se), position = position_dodge(width = 0.6), size = 0.2) +
+          labs(x = "tissue (median n), by n", y = paste0("mean h2_", if (comp == "rhy") "rhy" else "mesor", " (+- SE)"),
+               title = paste0("Tissue mean h2_", if (comp == "rhy") "rhy" else "mesor", ": observed vs genotype-permuted, same genes")) +
+          theme_minimal(base_size = 10) +
+          theme(axis.text.x = element_text(angle = 90, hjust = 1, vjust = 0.5), legend.position = "top", legend.title = element_blank()))
+}
 for (t in sort(unique(by_thr$tissue))) {
   d <- by_thr |> filter(tissue == t) |>
     mutate(level = factor(if_else(bonferroni, "Bonferroni", formatC(threshold, format = "g")), lev))
