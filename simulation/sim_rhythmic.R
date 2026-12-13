@@ -25,12 +25,15 @@
 # Options: --reps=<n> (default 500), --out=<folder> (default <OUT_DIR>/sim_rhythmic),
 #   --n=<donors> (random subset of donors per replicate, e.g. a tissue's size; default all),
 #   --maxit=<n> (GCTA --reml-maxit; default REML_MAXIT from config),
+#   --ncov=<k> (k extra N(0, 1) covariates per replicate, fitted by GCTA and HE alongside
+#   cos and sin, e.g. 16 for GTEx's 15 PEER factors + sex; default 0),
 #   env RHYH2_CONFIG (default ../Code/config.R). Uses the pipeline's helpers (Code/R/) and
 #   OUT_DIR, PLINK2, GCTA, REML_ALGS, REML_MAXIT from its config.
 
 pipeline_dir <- normalizePath(file.path("..", "Code"))
 source(file.path(pipeline_dir, "R", "functions.R"))
 source(file.path(pipeline_dir, "R", "grm_io.R"))
+source(file.path(pipeline_dir, "R", "he.R"))
 if (!nzchar(Sys.getenv("RHYH2_CONFIG"))) Sys.setenv(RHYH2_CONFIG = file.path(pipeline_dir, "config.R"))
 load_config()
 args <- parse_args()
@@ -38,6 +41,7 @@ args <- parse_args()
 REPS    <- as.integer(args$reps %||% 500)
 DEBUG   <- !is.null(args[["rep"]])  # --task=<i> --rep=<r>: rerun one replicate, print GCTA output, write nothing
 N_DONORS <- if (is.null(args[["n"]])) NA_integer_ else as.integer(args[["n"]])   # --n: donors drawn per replicate
+NCOV    <- as.integer(args[["ncov"]] %||% 0)   # --ncov: extra N(0, 1) covariates, fitted by GCTA and HE
 out_dir <- args$out %||% file.path(OUT_DIR, "sim_rhythmic")
 dir.create(file.path(out_dir, "tasks"), recursive = TRUE, showWarnings = FALSE)
 p <- out_paths(OUT_DIR)
@@ -108,7 +112,10 @@ simulate_one <- function(s, win) {
   r <- rescale(cos(theta) * (Wc %*% rnorm(n_c)) + sin(theta) * (Wc %*% rnorm(n_c)), s$h2_rhy)
   e <- rescale(rnorm(N), 1 - s$h2_mes - s$h2_rhy)
   y <- s$A * cos(theta - phi) + g + r + e
-  list(y = y, theta = theta, n_c_used = n_c)
+  # drawn after y, so --ncov=0 reproduces earlier runs; no effect on y (REML and HE
+  # are invariant to fixed effects), they only use up degrees of freedom as PEER factors do
+  Xc <- if (NCOV > 0) matrix(rnorm(N * NCOV), N, NCOV, dimnames = list(NULL, paste0("cov", seq_len(NCOV)))) else NULL
+  list(y = y, theta = theta, n_c_used = n_c, Xc = Xc)
 }
 
 # GCTA REML as in step 04: algorithms in REML_ALGS in turn, first converged,
@@ -119,8 +126,8 @@ fit_gcta <- function(d, win, tmp) {
                 win$ids, win$n_snps)
   write_lines(file.path(tmp, c("G", "GT")), file.path(tmp, "mgrm.txt"))
   write_tsv(mutate(win$ids, y = d$y), file.path(tmp, "y.phen"), col_names = FALSE)
-  write_tsv(mutate(win$ids, c = cos(d$theta), s = sin(d$theta)), file.path(tmp, "x.qcovar"),
-            col_names = FALSE)
+  write_tsv(bind_cols(mutate(win$ids, c = cos(d$theta), s = sin(d$theta)), if (!is.null(d$Xc)) as_tibble(d$Xc)),
+            file.path(tmp, "x.qcovar"), col_names = FALSE)
   out <- file.path(tmp, "reml")
   msg <- character(0)
   for (alg in REML_ALGS) {
@@ -154,18 +161,14 @@ fit_gcta <- function(d, win, tmp) {
          status = "failed", reml_alg = NA_real_, message = paste(msg, collapse = " | "))
 }
 
-# Haseman-Elston regression: closed form, so every replicate gets an estimate (no
-# convergence, no selection). y is residualised on intercept, cos, sin and scaled
-# to variance 1, so the slopes are h2 on the same scale as GCTA's (sigma2 / Vp).
-# Products y_i y_j (i < j) regressed on G_ij and (G o T)_ij, with an intercept.
+# Haseman-Elston regression as MINQUE(0) (Code/R/he.R, the same function as step
+# 04c): closed form, so every replicate gets an estimate (no convergence, no
+# selection). Same fixed effects as the GCTA fit (intercept, cos, sin, --ncov
+# covariates), projected out of y and of both kernels.
 he_fit <- function(d, win) {
-  X  <- cbind(1, cos(d$theta), sin(d$theta))
-  yr <- drop(lm.fit(X, d$y)$residuals)
-  yr <- yr / sqrt(mean(yr^2))
-  off <- upper.tri(win$K)
-  Z <- cbind(1, win$K[off], rhythmic_kernel(win$K, d$theta, period = 2 * pi)[off])
-  b <- solve(crossprod(Z), crossprod(Z, tcrossprod(yr)[off]))
-  tibble(h2_mes_he = b[2], h2_rhy_he = b[3])
+  X <- cbind(1, cos(d$theta), sin(d$theta), d$Xc)
+  h <- he_minque0(d$y, covariate_basis(X), win$K, rhythmic_kernel(win$K, d$theta, period = 2 * pi))
+  tibble(h2_mes_he = h$h2_mes, h2_rhy_he = h$h2_rhy)
 }
 
 rhythm_p <- function(y, theta) {
@@ -198,7 +201,7 @@ if (!is.null(args$task)) {
     d   <- simulate_one(s, win)
     row <- bind_cols(s, rep = r, gene_id = g$gene_id, chr = g$chr, n_snps = win$n_snps,
                      n_causal_used = d$n_c_used, causal = paste(win$causal, collapse = ";"),
-                     n_donors = nrow(win$X), p_rhythm_expr = rhythm_p(d$y, d$theta), he_fit(d, win),
+                     n_donors = nrow(win$X), n_cov = NCOV, p_rhythm_expr = rhythm_p(d$y, d$theta), he_fit(d, win),
                      fit_gcta(d, win, tmp))
     if (DEBUG) { print(as.data.frame(row)); message("Files kept in ", tmp); quit(save = "no") }
     write_csv(row, partial, append = file.exists(partial))
@@ -249,9 +252,10 @@ summ <- ok |>
 # HE on every replicate, and on the replicates where REML converged: if REML's
 # failures are a selection, HE's mean differs between the two
 if ("h2_mes_he" %in% names(all_fits)) {
+  if (!"n_cov" %in% names(all_fits)) all_fits$n_cov <- 0      # runs before --ncov existed
   summ <- summ |>
     left_join(all_fits |> group_by(scenario) |>
-                summarise(n_donors = median(n_donors),
+                summarise(n_donors = median(n_donors), n_cov = median(n_cov),
                           mean_h2_mes_he = mean(h2_mes_he), sd_h2_mes_he = sd(h2_mes_he),
                           mean_h2_rhy_he = mean(h2_rhy_he), sd_h2_rhy_he = sd(h2_rhy_he),
                           mean_h2_mes_he_reml_ok = mean(h2_mes_he[status == "ok"]),

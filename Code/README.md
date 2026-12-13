@@ -164,6 +164,8 @@ g++ -fopenmp build/*.o -o build/mph -L<mkl lib dir> -lmkl_rt -lpthread -lm -ldl
 | `03_prepare_expression.R` | Per-tissue phenotype, covariate and keep files (GCTA format) | `pheno/<label>/` |
 | `04_run_reml.R` | Per gene: local GRM (once), REML in each tissue × mode | `results/<label>/chunk_*.tsv` |
 | `04b_shuffle_reml.R` | Null of the tissue mean h² from `N_SHUFFLES` = 100 shuffles per gene × tissue (independent across genes; MPH; shuffle 0 = unshuffled). `local_only` (Wheeler Table 1, `config_table1.R`): expression residualised on the covariates, shuffled across donors, fitted with the local GRM and an intercept. `local_rhythmic` (`config.R`): genotype labels shuffled (rows and columns of K), expression, covariates and phase kept together, fitted with K, K∘T and the step 03 covariates as in step 04. `config_rhy_phase.R` (`SHUFFLE_TARGET = "phase"`): the phases inside K∘T are shuffled instead, with K, expression, covariates and the fixed cos/sin kept (null for h²_rhy with the mesor intact); output in `shuffle_phase/`. All genes by default (`SHUFFLE_GENE_FRACTION`), `SHUFFLE_N_CHUNKS` = 2000 | `results/<label>/shuffle/chunk_*.tsv` |
+| `04c_he.R` | Rhythmic model only: Haseman–Elston estimates (MINQUE(0), `R/he.R`) of h²_mesor and h²_rhy for every gene × tissue, with the step 04 local GRMs, donors, covariates and phases, plus `HE_SHUFFLES` = 5 genotype-label shuffles per fit (shuffle 0 = observed). Closed form: no convergence, so tissue means are not filtered by REML failures (see `simulation/`). Same chunks as step 04 | `results/<label>/he/chunk_*.tsv` |
+| `he_summary.R` | Tissue means of the step 04c estimates: observed vs shuffled (paired by gene), and GCTA REML on its converged fits vs HE on the same genes | `summary/<label>/he/he_tissue_means.csv`, `he_pooled.csv`, `he_tissue_means.pdf` |
 | `05b_shuffle_se.R` | Per tissue: SD over shuffles of the tissue mean h² (`sd_shuffle_mean`, the SE used here), Wheeler's code version (SD over genes of each gene's shuffle mean, `44_calc_SE_from_perms.R` in github.com/hwheeler01/GenArch; it scales as 1/√100, not with the number of genes), null mean; joined with Table 1 and step 05. Rhythmic model: the same for h²_rhy (`_rhy` columns) and a tissue-means plot of h²_mesor vs h²_rhy with ± the shuffle SDs | `summary/<label>/shuffle_se.tsv`, `tissue_means_shuffle_se.png` |
 | `05_summarise.R` | Combine, per-tissue means/SE/FDR, convergence, comparison with Table 1 and GenArchDB | `summary/<label>/` |
 | `06_rhythmic_hits.R` | Rhythmic model only: genes significant for h²_rhy per tissue and across tissues; LRT calibration per tissue | `summary/<label>/rhythmic_hits_per_gene.tsv`, `rhythmic_hits_per_fit.tsv`, `rhythmic_calibration.tsv` |
@@ -192,6 +194,9 @@ bash submit_all.sh --from=06                # steps 06-07 only (slurm/06_post.sl
 # Table 1 SE (MODEL "local_only", REML_ENGINE "mph", step 03 done for that label):
 sbatch 04b_shuffle.slurm && CHUNK_OFFSET=1000 sbatch 04b_shuffle.slurm   # 2000 chunks
 sbatch 05b_shuffle_se.slurm                 # after all 04b chunks
+# HE tissue means (MODEL "local_rhythmic", step 03 done for the label):
+RHYH2_CONFIG=$PWD/../config_perm_rhythm.R sbatch 04c_he.slurm
+RHYH2_CONFIG=$PWD/../config_perm_rhythm.R Rscript ../he_summary.R   # after all 04c chunks
 ```
 
 The array size in `slurm/04_reml.slurm` must equal `N_CHUNKS`. Finished chunks are skipped,

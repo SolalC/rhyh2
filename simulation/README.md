@@ -26,8 +26,8 @@ With $b, \gamma^c, \gamma^s$ independent and iid, $\text{Var}(g) \propto G_c$ an
    - $\varepsilon \sim N(0, I)$ to $1 - h^2_{mes} - h^2_{rhy}$.
 8. **Phenotype:** $y = A\cos(\theta - \phi) + g + r + \varepsilon$.
 9. **Expression rhythm test:** OLS F test of $y \sim 1$ against $y \sim 1 + \cos\theta + \sin\theta$.
-10. **Fit:** GCTA REML as step 04: $G$ and $G\circ T$ (`rhythmic_kernel()`), $(\cos\theta, \sin\theta)$ as qcovar, `--reml-no-constrain --reml-lrt 2`, algorithms 0/1/2 in turn, and the same degeneracy rule.
-11. **Haseman–Elston:** $y$ residualised on $(1, \cos\theta, \sin\theta)$ and scaled to variance 1; the products $\tilde y_i\tilde y_j$ ($i<j$) regressed on $G_{ij}$ and $(G\circ T)_{ij}$ with an intercept. Closed form, so every replicate has an estimate, including those where REML fails.
+10. **Fit:** GCTA REML as step 04: $G$ and $G\circ T$ (`rhythmic_kernel()`), $(\cos\theta, \sin\theta)$ as qcovar, `--reml-no-constrain --reml-lrt 2`, algorithms 0/1/2 in turn, and the same degeneracy rule. With `--ncov=<k>`, $k$ extra $N(0,1)$ covariates per replicate join the qcovar (they have no effect on $y$; they use up degrees of freedom as GTEx's 15 PEER factors and sex do).
+11. **Haseman–Elston** (`he_minque0()` in `Code/R/he.R`, the function step 04c uses on GTEx): with $Q$ an orthonormal basis of the fixed effects $X = (1, \cos\theta, \sin\theta[, \text{covariates}])$ and $P = I - QQ'$, the residuals $\tilde y = Py$ have $E[\tilde y\tilde y'] = \sigma^2_g A_1 + \sigma^2_r A_2 + \sigma^2_e P$ with $A_1 = PGP$, $A_2 = P(G\circ T)P$. The three moment equations $\operatorname{tr}(A_kA_l)\,\theta_l = \tilde y'A_k\tilde y$ (MINQUE(0); HE regression on all pairs, diagonal included) are solved exactly, and $h^2 = \sigma^2/(\sigma^2_g + \sigma^2_r + \sigma^2_e)$. Closed form, so every replicate has an estimate, including those where REML fails. (Runs before 2026-12-14 used the classic off-diagonal HE without projecting $G$.)
 
 ## Scenarios
 
