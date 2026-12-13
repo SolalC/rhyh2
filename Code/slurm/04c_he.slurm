@@ -4,14 +4,14 @@
 #SBATCH --cpus-per-task=1
 #SBATCH --mem=8G
 #SBATCH --job-name=rhyh2_04c_he
-#SBATCH --time=06:00:00
+#SBATCH --time=12:00:00
 #SBATCH --partition=general
 #SBATCH --array 1-200
 #SBATCH --account=a_imb_cpdg
 #SBATCH -o logs/%x_%A_%a.out
 #SBATCH -e logs/%x_%A_%a.err
-# Step 04c: Haseman-Elston (MINQUE(0)) estimates per gene x tissue, plus
-# HE_SHUFFLES genotype-label shuffles each. One array task per gene chunk, the
+# Step 04c: Haseman-Elston (MINQUE(0)) estimates per gene x tissue, plus phase
+# and genotype shuffles (HE_PHASE_SHUFFLES, HE_GENO_SHUFFLES) shared within tissue. One array task per gene chunk, the
 # same chunks as step 04 (array size = N_CHUNKS). Finished chunks are skipped.
 # Use the config of the GCTA run, e.g. RHYH2_CONFIG=<Code>/config_perm_rhythm.R.
 set -euo pipefail

@@ -1,19 +1,24 @@
-# Tissue means of the step 04c Haseman-Elston estimates: observed vs genotype
-# shuffles, and vs GCTA REML (step 04) on the same genes.
+# Tissue means of the step 04c Haseman-Elston estimates against their nulls, and
+# against GCTA REML (step 04) on the same genes.
 #
 #   Rscript he_summary.R [--perm-seed=<n>]
-# Reads results/<label>/he/chunk_*.tsv (label from RHYH2_CONFIG; use the config of
-# the GCTA run, e.g. config_perm_rhythm.R) and the GCTA fits (env GCTA_SUMMARY,
-# default summary/<label>/per_gene_h2.tsv.gz; unconstrained, status ok).
+# Reads results/<label>/he/chunk_*.tsv and null_chunk_*.tsv (label from
+# RHYH2_CONFIG; use the config of the GCTA run, e.g. config_perm_rhythm.R) and the
+# GCTA fits (env GCTA_SUMMARY, default summary/<label>/per_gene_h2.tsv.gz;
+# unconstrained, status ok).
+# Each null permutation is shared by all genes of a tissue, so the SD of the null
+# tissue means over shuffles is the SE of the tissue mean under the null,
+# including the error that genes share through the common donors and phases.
+#   h2_rhy is tested against the phase null (mesor component intact),
+#   h2_mesor against the genotype null.
 # Writes to summary/<label>/he/:
-#   he_tissue_means.csv  per tissue: mean h2_rhy and h2_mesor, HE observed, HE
-#                        shuffled (mean over shuffles), observed - shuffled
-#                        (paired by gene, SE across genes), GCTA on its converged
-#                        fits, HE on the same genes, % of fits GCTA did not converge
-#   he_pooled.csv        the same, averaged over tissues (each tissue weight 1)
-#   he_tissue_means.pdf  tissue means against n donors: h2_rhy, then h2_mesor
-# SEs treat genes within a tissue as independent; nearby genes share SNPs, so
-# they are somewhat optimistic.
+#   he_tissue_means.csv  per tissue: observed mean; null mean, SD, z and empirical
+#                        P (one-sided, observed above null); GCTA mean on its
+#                        converged fits, HE mean on the same genes, % of fits GCTA
+#                        did not converge
+#   he_pooled.csv        the same averaged over tissues (each tissue weight 1)
+#   he_tissue_means.pdf  page 1 h2_rhy vs the phase null, page 2 h2_mesor vs the
+#                        genotype null (tissues ordered by n), page 3 HE vs GCTA
 
 source(file.path(dirname(sub("^--file=", "", grep("^--file=", commandArgs(FALSE), value = TRUE)[1])), "R", "functions.R"))
 suppressPackageStartupMessages(library(ggplot2))
@@ -22,24 +27,22 @@ args <- parse_args()
 perm_seed <- if (is.null(args$`perm-seed`)) NA else as.integer(args$`perm-seed`)
 label <- run_label(perm_seed)
 p <- out_paths(OUT_DIR, label)
+he_dir <- file.path(p$results, "he")
 out_dir <- file.path(p$summary, "he")
 dir.create(out_dir, recursive = TRUE, showWarnings = FALSE)
 
-files <- list.files(file.path(p$results, "he"), "^chunk_\\d+\\.tsv$", full.names = TRUE)
-if (length(files) == 0) stop("No step 04c chunks in ", file.path(p$results, "he"))
-he <- map(files, \(f) read_tsv(f, progress = FALSE, show_col_types = FALSE,
-                               col_select = c(tissue, gene_id, n, shuffle, h2_mes, h2_rhy))) |>
-  list_rbind()
-message(length(files), " chunks, ", sum(he$shuffle == 0), " gene x tissue fits, ",
-        n_distinct(he$shuffle) - 1, " shuffles each, ", sum(is.na(he$h2_rhy)), " NA estimates")
+files <- list.files(he_dir, "^chunk_\\d+\\.tsv$", full.names = TRUE)
+null_files <- file.path(he_dir, paste0("null_", basename(files)))
+if (length(files) == 0) stop("No step 04c chunks in ", he_dir)
+if (!all(file.exists(null_files))) stop("Missing null files: ", paste(basename(null_files[!file.exists(null_files)]), collapse = ", "))
+if (length(files) < N_CHUNKS) message("Only ", length(files), " of ", N_CHUNKS, " chunks are done: partial summary")
+obs <- map(files, \(f) read_tsv(f, progress = FALSE, show_col_types = FALSE)) |> list_rbind()
+nul <- map(null_files, \(f) read_tsv(f, progress = FALSE, show_col_types = FALSE)) |> list_rbind()
+message(length(files), " chunks, ", nrow(obs), " gene x tissue fits, ", sum(is.na(obs$h2_rhy)), " NA estimates; ",
+        n_distinct(nul$shuffle[nul$null == "phase"]), " phase and ",
+        n_distinct(nul$shuffle[nul$null == "genotype"]), " genotype shuffles")
 
-per_gene <- he |>
-  group_by(tissue, gene_id) |>
-  summarise(n = n[1],
-            obs_rhy = h2_rhy[shuffle == 0], obs_mes = h2_mes[shuffle == 0],
-            shuf_rhy = mean(h2_rhy[shuffle > 0]), shuf_mes = mean(h2_mes[shuffle > 0]), .groups = "drop") |>
-  filter(!is.na(obs_rhy), !is.na(shuf_rhy))
-
+# ---- GCTA on the same genes --------------------------------------------------
 gcta_file <- Sys.getenv("GCTA_SUMMARY", unset = file.path(p$summary, "per_gene_h2.tsv.gz"))
 if (file.exists(gcta_file)) {
   gcta <- read_tsv(gcta_file, progress = FALSE, show_col_types = FALSE,
@@ -47,63 +50,96 @@ if (file.exists(gcta_file)) {
     filter(mode == "unconstrained") |>
     transmute(tissue, gene_id, gcta_ok = status == "ok" & !is.na(h2_rhy),
               gcta_rhy = if_else(gcta_ok, h2_rhy, NA_real_), gcta_mes = if_else(gcta_ok, h2_local, NA_real_))
-  per_gene <- left_join(per_gene, gcta, by = c("tissue", "gene_id"))
-  message("GCTA fits: ", gcta_file, " (", sum(per_gene$gcta_ok, na.rm = TRUE), " converged on the HE genes)")
+  obs <- left_join(obs, gcta, by = c("tissue", "gene_id"))
+  message("GCTA fits: ", gcta_file, " (", sum(obs$gcta_ok, na.rm = TRUE), " converged on the HE genes)")
 } else {
   message("No GCTA fits at ", gcta_file, ": HE only")
-  per_gene <- mutate(per_gene, gcta_ok = NA, gcta_rhy = NA_real_, gcta_mes = NA_real_)
+  obs <- mutate(obs, gcta_ok = NA, gcta_rhy = NA_real_, gcta_mes = NA_real_)
 }
 
-se <- \(x) sd(x, na.rm = TRUE) / sqrt(sum(!is.na(x)))
-tissue_means <- per_gene |>
+# ---- tissue means ------------------------------------------------------------
+null_means <- nul |>
+  group_by(tissue, null, shuffle) |>
+  summarise(mean_rhy = sum(sum_h2_rhy) / sum(n_genes_rhy), mean_mes = sum(sum_h2_mes) / sum(n_genes_mes),
+            .groups = "drop")
+obs_means <- obs |>
   group_by(tissue) |>
-  summarise(n = n[1], n_genes = n(),
-            he_rhy = mean(obs_rhy), se_he_rhy = se(obs_rhy),
-            shuf_rhy = mean(shuf_rhy), diff_rhy = he_rhy - shuf_rhy, se_diff_rhy = se(obs_rhy - shuf_rhy),
-            he_mes = mean(obs_mes), se_he_mes = se(obs_mes),
-            shuf_mes = mean(shuf_mes), diff_mes = he_mes - shuf_mes, se_diff_mes = se(obs_mes - shuf_mes),
+  summarise(n = n[1], n_genes = sum(!is.na(h2_rhy)),
+            he_rhy = mean(h2_rhy, na.rm = TRUE), he_mes = mean(h2_mes, na.rm = TRUE),
             pct_gcta_failed = 100 * mean(!gcta_ok, na.rm = TRUE),
-            gcta_rhy = mean(gcta_rhy, na.rm = TRUE), he_rhy_gcta_ok = mean(obs_rhy[gcta_ok %in% TRUE]),
-            gcta_mes = mean(gcta_mes, na.rm = TRUE), he_mes_gcta_ok = mean(obs_mes[gcta_ok %in% TRUE]),
-            .groups = "drop") |>
-  mutate(z_rhy = diff_rhy / se_diff_rhy, p_rhy = 2 * pnorm(-abs(z_rhy)),
-         z_mes = diff_mes / se_diff_mes, p_mes = 2 * pnorm(-abs(z_mes))) |>
+            gcta_rhy = mean(gcta_rhy, na.rm = TRUE), he_rhy_gcta_ok = mean(h2_rhy[gcta_ok %in% TRUE], na.rm = TRUE),
+            gcta_mes = mean(gcta_mes, na.rm = TRUE), he_mes_gcta_ok = mean(h2_mes[gcta_ok %in% TRUE], na.rm = TRUE),
+            .groups = "drop")
+test_against <- function(obs_means, null_means, nl, comp) {
+  v <- paste0("mean_", comp); o <- paste0("he_", comp)
+  null_means |> filter(null == nl) |>
+    inner_join(select(obs_means, tissue, all_of(o)), by = "tissue") |>
+    group_by(tissue) |>
+    summarise(null_mean = mean(.data[[v]]), null_sd = sd(.data[[v]]), n_shuffles = n(),
+              p_emp = (1 + sum(.data[[v]] >= .data[[o]][1])) / (n() + 1), .groups = "drop") |>
+    rename_with(\(x) paste0(x, "_", comp), -tissue)
+}
+tissue_means <- obs_means |>
+  left_join(test_against(obs_means, null_means, "phase", "rhy"), by = "tissue") |>
+  left_join(test_against(obs_means, null_means, "genotype", "mes"), by = "tissue") |>
+  mutate(excess_rhy = he_rhy - null_mean_rhy, z_rhy = excess_rhy / null_sd_rhy,
+         excess_mes = he_mes - null_mean_mes, z_mes = excess_mes / null_sd_mes) |>
   arrange(n)
 write_csv(tissue_means, file.path(out_dir, "he_tissue_means.csv"))
 
+# pooled over tissues: shuffle s of every tissue averaged (shuffles are independent across tissues)
+pool_null <- \(nl, v) null_means |> filter(null == nl, tissue %in% tissue_means$tissue) |>
+  group_by(shuffle) |> summarise(m = mean(.data[[v]]), .groups = "drop") |> pull(m)
+pr <- pool_null("phase", "mean_rhy"); pm <- pool_null("genotype", "mean_mes")
 pooled <- tissue_means |>
-  summarise(n_tissues = n(),
-            across(c(he_rhy, shuf_rhy, diff_rhy, he_mes, shuf_mes, diff_mes,
-                     gcta_rhy, he_rhy_gcta_ok, gcta_mes, he_mes_gcta_ok, pct_gcta_failed), \(x) mean(x, na.rm = TRUE)),
-            se_diff_rhy = sqrt(sum(se_diff_rhy^2)) / n(), se_diff_mes = sqrt(sum(se_diff_mes^2)) / n()) |>
-  mutate(z_rhy = diff_rhy / se_diff_rhy, z_mes = diff_mes / se_diff_mes)
+  summarise(n_tissues = n(), he_rhy = mean(he_rhy), he_mes = mean(he_mes),
+            gcta_rhy = mean(gcta_rhy, na.rm = TRUE), he_rhy_gcta_ok = mean(he_rhy_gcta_ok, na.rm = TRUE),
+            gcta_mes = mean(gcta_mes, na.rm = TRUE), he_mes_gcta_ok = mean(he_mes_gcta_ok, na.rm = TRUE),
+            pct_gcta_failed = mean(pct_gcta_failed, na.rm = TRUE)) |>
+  mutate(null_mean_rhy = mean(pr), null_sd_rhy = sd(pr), z_rhy = (he_rhy - null_mean_rhy) / null_sd_rhy,
+         p_emp_rhy = (1 + sum(pr >= he_rhy)) / (length(pr) + 1),
+         null_mean_mes = mean(pm), null_sd_mes = sd(pm), z_mes = (he_mes - null_mean_mes) / null_sd_mes,
+         p_emp_mes = (1 + sum(pm >= he_mes)) / (length(pm) + 1))
 write_csv(pooled, file.path(out_dir, "he_pooled.csv"))
 
 cat("\nAveraged over tissues (each tissue weight 1):\n")
 print(as.data.frame(pooled), digits = 3, row.names = FALSE)
-cat("\nPer tissue, h2_rhy (HE observed, HE shuffled, difference and its z; GCTA converged vs HE on the same genes):\n")
-print(as.data.frame(tissue_means |> select(tissue, n, n_genes, he_rhy, shuf_rhy, diff_rhy, z_rhy,
+cat("\nh2_rhy per tissue: HE observed vs phase null (z, one-sided empirical P); GCTA converged vs HE on the same genes:\n")
+print(as.data.frame(tissue_means |> select(tissue, n, n_genes, he_rhy, null_mean_rhy, null_sd_rhy, z_rhy, p_emp_rhy,
                                            pct_gcta_failed, gcta_rhy, he_rhy_gcta_ok)),
+      digits = 2, row.names = FALSE)
+cat("\nh2_mesor per tissue: HE observed vs genotype null:\n")
+print(as.data.frame(tissue_means |> select(tissue, n, he_mes, null_mean_mes, null_sd_mes, z_mes, gcta_mes, he_mes_gcta_ok)),
       digits = 2, row.names = FALSE)
 
 # ---- figure -----------------------------------------------------------------
-long <- tissue_means |>
-  select(tissue, n, he_rhy, shuf_rhy, gcta_rhy, he_mes, shuf_mes, gcta_mes) |>
-  pivot_longer(-c(tissue, n), names_to = c("source", "component"), names_sep = "_") |>
-  mutate(source = factor(source, c("he", "shuf", "gcta"),
-                         c("HE, observed (all genes)", "HE, genotype shuffled", "GCTA REML, converged fits")),
-         component = factor(component, c("rhy", "mes"), c("h2_rhy", "h2_mesor")))
-cols <- c("#2a6fb0", "#9aa5b1", "#d1603d")
-pdf(file.path(out_dir, "he_tissue_means.pdf"), width = 7, height = 5)
-for (cmp in levels(long$component)) {
-  print(ggplot(filter(long, component == cmp, !is.na(value)), aes(n, value, colour = source)) +
-          geom_hline(yintercept = 0, colour = "grey70") +
-          geom_point(size = 1.8) +
-          scale_x_log10() +
-          scale_colour_manual(values = cols, name = NULL) +
-          labs(x = "donors in tissue (log scale)", y = paste("tissue mean", cmp),
-               title = paste("Tissue mean", cmp, "by estimator"),
-               subtitle = "One point per tissue and estimator") +
+lev <- tissue_means |> mutate(lab = sprintf("%s (%d)", tissue, n)) |> arrange(n)
+tl <- setNames(lev$lab, lev$tissue)
+null_plot <- function(nl, comp, title) {
+  v <- paste0("mean_", comp)
+  nm <- null_means |> filter(null == nl, tissue %in% names(tl)) |> mutate(lab = factor(tl[tissue], lev$lab), value = .data[[v]])
+  om <- tissue_means |> mutate(lab = factor(tl[tissue], lev$lab), value = .data[[paste0("he_", comp)]])
+  ggplot(nm, aes(value, lab)) +
+    geom_vline(xintercept = 0, colour = "grey70") +
+    geom_boxplot(colour = "#9aa5b1", outlier.size = 0.4, width = 0.6) +
+    geom_point(data = om, colour = "#2a6fb0", size = 2) +
+    labs(x = paste("tissue mean", comp), y = NULL, title = title,
+         subtitle = sprintf("Blue: HE observed (all genes). Grey: %s-shuffled tissue means. Tissues by n (in brackets)", nl)) +
+    theme_bw() + theme(axis.text.y = element_text(size = 6))
+}
+pdf(file.path(out_dir, "he_tissue_means.pdf"), width = 8, height = 10)
+print(null_plot("phase", "rhy", "h2_rhy: observed vs phase null"))
+print(null_plot("genotype", "mes", "h2_mesor: observed vs genotype null"))
+if (any(!is.na(tissue_means$gcta_rhy))) {
+  cmp <- tissue_means |>
+    select(tissue, n, `HE, all genes` = he_rhy, `HE, genes where GCTA converged` = he_rhy_gcta_ok,
+           `GCTA, converged fits` = gcta_rhy) |>
+    pivot_longer(-c(tissue, n), names_to = "estimate")
+  print(ggplot(cmp, aes(n, value, colour = estimate)) +
+          geom_hline(yintercept = 0, colour = "grey70") + geom_point(size = 1.8) + scale_x_log10() +
+          scale_colour_manual(values = c("#2a6fb0", "#7fb3e0", "#d1603d"), name = NULL) +
+          labs(x = "donors in tissue (log scale)", y = "tissue mean h2_rhy", title = "h2_rhy: HE vs GCTA REML",
+               subtitle = "One point per tissue and estimate") +
           theme_bw() + theme(legend.position = "bottom"))
 }
 invisible(dev.off())
