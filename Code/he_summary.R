@@ -9,11 +9,15 @@
 # Each null permutation is shared by all genes of a tissue, so the SD of the null
 # tissue means over shuffles is the SE of the tissue mean under the null,
 # including the error that genes share through the common donors and phases.
-#   h2_rhy is tested against the phase null (mesor component intact),
-#   h2_mesor against the genotype null.
+#   h2_rhy is tested against the phase null (mesor component intact) and, as a
+#   second check, the genotype null; h2_mesor against the genotype null.
+# Per gene, z = (h2_rhy - mean of its phase-null estimates) / their SD; the share
+# of genes in the upper and lower 1% and 0.1% normal tails is compared. A real,
+# sparse h2_rhy raises the upper tail only; a mis-scaled null SD raises both.
 # Writes to summary/<label>/he/:
 #   he_tissue_means.csv  per tissue: observed mean; null mean, SD, z and empirical
-#                        P (one-sided, observed above null); GCTA mean on its
+#                        P (one-sided, observed above null; _geno: h2_rhy against
+#                        the genotype null); per-gene tail shares; GCTA mean on its
 #                        converged fits, HE mean on the same genes, % of fits GCTA
 #                        did not converge
 #   he_pooled.csv        the same averaged over tissues (each tissue weight 1)
@@ -70,19 +74,32 @@ obs_means <- obs |>
             gcta_rhy = mean(gcta_rhy, na.rm = TRUE), he_rhy_gcta_ok = mean(h2_rhy[gcta_ok %in% TRUE], na.rm = TRUE),
             gcta_mes = mean(gcta_mes, na.rm = TRUE), he_mes_gcta_ok = mean(h2_mes[gcta_ok %in% TRUE], na.rm = TRUE),
             .groups = "drop")
-test_against <- function(obs_means, null_means, nl, comp) {
+test_against <- function(obs_means, null_means, nl, comp, suffix = comp) {
   v <- paste0("mean_", comp); o <- paste0("he_", comp)
   null_means |> filter(null == nl) |>
     inner_join(select(obs_means, tissue, all_of(o)), by = "tissue") |>
     group_by(tissue) |>
     summarise(null_mean = mean(.data[[v]]), null_sd = sd(.data[[v]]), n_shuffles = n(),
               p_emp = (1 + sum(.data[[v]] >= .data[[o]][1])) / (n() + 1), .groups = "drop") |>
-    rename_with(\(x) paste0(x, "_", comp), -tissue)
+    rename_with(\(x) paste0(x, "_", suffix), -tissue)
 }
+# per-gene tails against each gene's phase null
+tails <- obs |>
+  mutate(zg = (h2_rhy - phase_null_mean_rhy) / phase_null_sd_rhy) |>
+  filter(is.finite(zg)) |>
+  group_by(tissue) |>
+  summarise(n_up_1 = sum(zg > qnorm(0.99)), n_low_1 = sum(zg < qnorm(0.01)),
+            n_up_01 = sum(zg > qnorm(0.999)), n_low_01 = sum(zg < qnorm(0.001)), n_z = n(), .groups = "drop") |>
+  mutate(pct_up_1 = 100 * n_up_1 / n_z, pct_low_1 = 100 * n_low_1 / n_z,
+         pct_up_01 = 100 * n_up_01 / n_z, pct_low_01 = 100 * n_low_01 / n_z,
+         z_tail_1 = (n_up_1 - n_low_1) / sqrt(n_up_1 + n_low_1))     # upper vs lower tail, binomial
 tissue_means <- obs_means |>
   left_join(test_against(obs_means, null_means, "phase", "rhy"), by = "tissue") |>
+  left_join(test_against(obs_means, null_means, "genotype", "rhy", "rhy_geno"), by = "tissue") |>
   left_join(test_against(obs_means, null_means, "genotype", "mes"), by = "tissue") |>
+  left_join(tails, by = "tissue") |>
   mutate(excess_rhy = he_rhy - null_mean_rhy, z_rhy = excess_rhy / null_sd_rhy,
+         excess_rhy_geno = he_rhy - null_mean_rhy_geno, z_rhy_geno = excess_rhy_geno / null_sd_rhy_geno,
          excess_mes = he_mes - null_mean_mes, z_mes = excess_mes / null_sd_mes) |>
   arrange(n)
 write_csv(tissue_means, file.path(out_dir, "he_tissue_means.csv"))
@@ -90,7 +107,7 @@ write_csv(tissue_means, file.path(out_dir, "he_tissue_means.csv"))
 # pooled over tissues: shuffle s of every tissue averaged (shuffles are independent across tissues)
 pool_null <- \(nl, v) null_means |> filter(null == nl, tissue %in% tissue_means$tissue) |>
   group_by(shuffle) |> summarise(m = mean(.data[[v]]), .groups = "drop") |> pull(m)
-pr <- pool_null("phase", "mean_rhy"); pm <- pool_null("genotype", "mean_mes")
+pr <- pool_null("phase", "mean_rhy"); pm <- pool_null("genotype", "mean_mes"); pg <- pool_null("genotype", "mean_rhy")
 pooled <- tissue_means |>
   summarise(n_tissues = n(), he_rhy = mean(he_rhy), he_mes = mean(he_mes),
             gcta_rhy = mean(gcta_rhy, na.rm = TRUE), he_rhy_gcta_ok = mean(he_rhy_gcta_ok, na.rm = TRUE),
@@ -98,8 +115,13 @@ pooled <- tissue_means |>
             pct_gcta_failed = mean(pct_gcta_failed, na.rm = TRUE)) |>
   mutate(null_mean_rhy = mean(pr), null_sd_rhy = sd(pr), z_rhy = (he_rhy - null_mean_rhy) / null_sd_rhy,
          p_emp_rhy = (1 + sum(pr >= he_rhy)) / (length(pr) + 1),
+         null_mean_rhy_geno = mean(pg), null_sd_rhy_geno = sd(pg), z_rhy_geno = (he_rhy - null_mean_rhy_geno) / null_sd_rhy_geno,
          null_mean_mes = mean(pm), null_sd_mes = sd(pm), z_mes = (he_mes - null_mean_mes) / null_sd_mes,
-         p_emp_mes = (1 + sum(pm >= he_mes)) / (length(pm) + 1))
+         p_emp_mes = (1 + sum(pm >= he_mes)) / (length(pm) + 1),
+         pct_up_1 = 100 * sum(tails$n_up_1) / sum(tails$n_z), pct_low_1 = 100 * sum(tails$n_low_1) / sum(tails$n_z),
+         pct_up_01 = 100 * sum(tails$n_up_01) / sum(tails$n_z), pct_low_01 = 100 * sum(tails$n_low_01) / sum(tails$n_z),
+         rho_z_rhy_n = cor(tissue_means$z_rhy, tissue_means$n, method = "spearman"),
+         rho_z_rhy_geno_n = cor(tissue_means$z_rhy_geno, tissue_means$n, method = "spearman"))
 write_csv(pooled, file.path(out_dir, "he_pooled.csv"))
 
 cat("\nAveraged over tissues (each tissue weight 1):\n")
@@ -107,6 +129,11 @@ print(as.data.frame(pooled), digits = 3, row.names = FALSE)
 cat("\nh2_rhy per tissue: HE observed vs phase null (z, one-sided empirical P); GCTA converged vs HE on the same genes:\n")
 print(as.data.frame(tissue_means |> select(tissue, n, n_genes, he_rhy, null_mean_rhy, null_sd_rhy, z_rhy, p_emp_rhy,
                                            pct_gcta_failed, gcta_rhy, he_rhy_gcta_ok)),
+      digits = 2, row.names = FALSE)
+cat("\nh2_rhy per tissue, checks: z against the phase and the genotype null; % of genes in the upper and lower",
+    "normal tails of their own phase null (1% and 0.1% expected each) and the upper-vs-lower z:\n")
+print(as.data.frame(tissue_means |> select(tissue, n, excess_rhy, z_rhy, excess_rhy_geno, z_rhy_geno,
+                                           pct_up_1, pct_low_1, pct_up_01, pct_low_01, z_tail_1)),
       digits = 2, row.names = FALSE)
 cat("\nh2_mesor per tissue: HE observed vs genotype null:\n")
 print(as.data.frame(tissue_means |> select(tissue, n, he_mes, null_mean_mes, null_sd_mes, z_mes, gcta_mes, he_mes_gcta_ok)),
