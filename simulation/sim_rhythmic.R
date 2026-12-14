@@ -27,6 +27,7 @@
 #   --maxit=<n> (GCTA --reml-maxit; default REML_MAXIT from config),
 #   --ncov=<k> (k extra N(0, 1) covariates per replicate, fitted by GCTA and HE alongside
 #   cos and sin, e.g. 16 for GTEx's 15 PEER factors + sex; default 0),
+#   --priors=he (GCTA starts from the replicate's HE estimates; default: GCTA's own start),
 #   env RHYH2_CONFIG (default ../Code/config.R). Uses the pipeline's helpers (Code/R/) and
 #   OUT_DIR, PLINK2, GCTA, REML_ALGS, REML_MAXIT from its config.
 
@@ -42,6 +43,8 @@ REPS    <- as.integer(args$reps %||% 500)
 DEBUG   <- !is.null(args[["rep"]])  # --task=<i> --rep=<r>: rerun one replicate, print GCTA output, write nothing
 N_DONORS <- if (is.null(args[["n"]])) NA_integer_ else as.integer(args[["n"]])   # --n: donors drawn per replicate
 NCOV    <- as.integer(args[["ncov"]] %||% 0)   # --ncov: extra N(0, 1) covariates, fitted by GCTA and HE
+PRIORS  <- args[["priors"]] %||% "default"      # --priors=he: GCTA starts from the HE estimates (--reml-priors-var)
+if (!PRIORS %in% c("default", "he")) stop("--priors must be default or he")
 out_dir <- args$out %||% file.path(OUT_DIR, "sim_rhythmic")
 dir.create(file.path(out_dir, "tasks"), recursive = TRUE, showWarnings = FALSE)
 p <- out_paths(OUT_DIR)
@@ -120,7 +123,10 @@ simulate_one <- function(s, win) {
 
 # GCTA REML as in step 04: algorithms in REML_ALGS in turn, first converged,
 # non-degenerate fit kept (SE present and > 0, |h2| <= 1, for both components)
-fit_gcta <- function(d, win, tmp) {
+# priors: NULL (GCTA's default start: Vp/3 each, one EM step) or the HE variance
+# components c(var_g, var_r, var_e), passed as --reml-priors-var (GCTA then skips
+# the EM step and starts the chosen algorithm there; negative values are accepted).
+fit_gcta <- function(d, win, tmp, priors = NULL) {
   write_grm_bin(file.path(tmp, "G"),  win$K, win$ids, win$n_snps)
   write_grm_bin(file.path(tmp, "GT"), rhythmic_kernel(win$K, d$theta, period = 2 * pi),
                 win$ids, win$n_snps)
@@ -136,6 +142,7 @@ fit_gcta <- function(d, win, tmp) {
                            "--pheno", file.path(tmp, "y.phen"),
                            "--qcovar", file.path(tmp, "x.qcovar"),
                            "--reml-no-constrain", "--reml-alg", alg, "--reml-lrt", "2",
+                           if (!is.null(priors)) c("--reml-priors-var", sprintf("%.10g", priors)),
                            "--reml-maxit", args$maxit %||% REML_MAXIT, "--thread-num", "1", "--out", out),
                    allow_fail = TRUE)
     if (res$status == 0 && file.exists(paste0(out, ".hsq"))) {
@@ -168,7 +175,7 @@ fit_gcta <- function(d, win, tmp) {
 he_fit <- function(d, win) {
   X <- cbind(1, cos(d$theta), sin(d$theta), d$Xc)
   h <- he_minque0(d$y, covariate_basis(X), win$K, rhythmic_kernel(win$K, d$theta, period = 2 * pi))
-  tibble(h2_mes_he = h$h2_mes, h2_rhy_he = h$h2_rhy)
+  tibble(h2_mes_he = h$h2_mes, h2_rhy_he = h$h2_rhy, var_g_he = h$var_g, var_r_he = h$var_r, var_e_he = h$var_e)
 }
 
 rhythm_p <- function(y, theta) {
@@ -199,10 +206,11 @@ if (!is.null(args$task)) {
     g   <- genes[sample(nrow(genes), 1), ]
     win <- subsample_window(load_window(g, s$n_causal, tmp), N_DONORS)
     d   <- simulate_one(s, win)
+    he  <- he_fit(d, win)
     row <- bind_cols(s, rep = r, gene_id = g$gene_id, chr = g$chr, n_snps = win$n_snps,
                      n_causal_used = d$n_c_used, causal = paste(win$causal, collapse = ";"),
-                     n_donors = nrow(win$X), n_cov = NCOV, p_rhythm_expr = rhythm_p(d$y, d$theta), he_fit(d, win),
-                     fit_gcta(d, win, tmp))
+                     n_donors = nrow(win$X), n_cov = NCOV, priors = PRIORS, p_rhythm_expr = rhythm_p(d$y, d$theta), he,
+                     fit_gcta(d, win, tmp, if (PRIORS == "he") c(he$var_g_he, he$var_r_he, he$var_e_he)))
     if (DEBUG) { print(as.data.frame(row)); message("Files kept in ", tmp); quit(save = "no") }
     write_csv(row, partial, append = file.exists(partial))
     message(format(Sys.time(), "%H:%M:%S"), " rep ", r, "/", REPS, " ", g$gene_id, " (", win$n_snps,
