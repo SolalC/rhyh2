@@ -44,10 +44,10 @@ fixed_rhythm_tissue <- function(tissue) {
   rhythm <- qcov$m[, c(k - 1, k)]
   X0 <- cbind(intercept = 1, qcov$m[, seq_len(k - 2), drop = FALSE])
   if (file.exists(paste0(stem, ".covar"))) {
-    dcov <- read_tsv(paste0(stem, ".covar"), col_names = FALSE, col_types = "ccc", progress = FALSE)
+    dcov <- read_tsv(paste0(stem, ".covar"), col_names = FALSE, col_types = cols(.default = "c"),
+                     progress = FALSE)
     stopifnot(identical(dcov$X2, phen$iid))
-    sex <- dcov$X3
-    X0 <- cbind(X0, sapply(sort(unique(sex))[-1], \(lev) as.numeric(sex == lev)))
+    for (x in dcov[-(1:2)]) X0 <- cbind(X0, sapply(sort(unique(x))[-1], \(lev) as.numeric(x == lev)))
   }
   X1 <- cbind(X0, cos = rhythm[, 1], sin = rhythm[, 2])
   qr0 <- qr(X0); qr1 <- qr(X1)

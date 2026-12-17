@@ -2,7 +2,9 @@
 #   Expression: GTEx (GTEX_RELEASE) normalised matrices (TMM + inverse-normal transform),
 #   restricted to genes in genes.tsv and to donors with genotypes.
 #   Covariates: N_FACTORS PEER factors (or expression PCs), optional genotype
-#   PCs, and sex (dropped when constant, e.g. sex-specific tissues).
+#   PCs, and the discrete covariates sex and TECH_COVS (e.g. WGS platform and
+#   library protocol), each dropped when constant in the tissue (sex in
+#   sex-specific tissues) or collinear with the covariates before it.
 #
 # Usage: Rscript 03_prepare_expression.R [--perm-seed=<n>]
 #   With --perm-seed, donor labels are shuffled within tissue (expression and
@@ -90,11 +92,16 @@ prepare_tissue <- function(tissue, expr_file, tissue_index) {
     w <- 2 * pi / PHASE_PERIOD
     qcov <- cbind(qcov, phase_cos = cos(w * phase[donors]), phase_sin = sin(w * phase[donors]))
   }
-  # Sex is dropped when constant or absent: GTEx omits the sex row for
-  # single-sex tissues (ovary, testis, ...), and a constant column is collinear
-  # with the intercept.
-  sex <- if (USE_SEX && "sex" %in% cov_t$ID) get_rows("sex")[, 1] else NULL
-  use_sex <- !is.null(sex) && length(unique(sex)) > 1
+  # Discrete covariates: sex, absent from GTEx's file for single-sex tissues
+  # (ovary, testis, ...), and the technical rows in TECH_COVS, which must exist.
+  # A covariate constant in this tissue, or collinear with those before it, is
+  # dropped (see select_discrete_covariates()).
+  tech_covs <- get0("TECH_COVS", ifnotfound = character(0))
+  disc_ids <- c(if (USE_SEX && "sex" %in% cov_t$ID) "sex", tech_covs)
+  dcov <- select_discrete_covariates(
+    if (length(disc_ids)) get_rows(disc_ids) else matrix(0, length(donors), 0), qcov)
+  use_sex <- "sex" %in% colnames(dcov)
+  dropped <- paste(attr(dcov, "dropped"), collapse = "; ")
 
   # ---- donor labels (permuted for the negative control) ----
   geno_id <- donors
@@ -110,8 +117,8 @@ prepare_tissue <- function(tissue, expr_file, tissue_index) {
     write_tsv(paste0(stem, ".phen"), col_names = FALSE, na = "NA")
   write_tsv(tibble(gene_id = rownames(y), mpheno = seq_len(nrow(y))), paste0(stem, ".genes.tsv"))
   bind_cols(id_cols, as_tibble(qcov)) |> write_tsv(paste0(stem, ".qcovar"), col_names = FALSE)
-  if (use_sex) {
-    bind_cols(id_cols, tibble(sex = sex)) |> write_tsv(paste0(stem, ".covar"), col_names = FALSE)
+  if (ncol(dcov) > 0) {
+    bind_cols(id_cols, as_tibble(dcov)) |> write_tsv(paste0(stem, ".covar"), col_names = FALSE)
   } else {
     unlink(paste0(stem, ".covar"))
   }
@@ -124,9 +131,13 @@ prepare_tissue <- function(tissue, expr_file, tissue_index) {
   }
 
   message(tissue, ": n = ", length(donors), ", genes = ", nrow(y), " (", n_dropped, " not in genes.tsv)",
-          ", quantitative covariates = ", ncol(qcov), ", sex = ", use_sex)
+          ", quantitative covariates = ", ncol(qcov),
+          ", discrete covariates = ", if (ncol(dcov)) paste(colnames(dcov), collapse = ", ") else "none",
+          if (nzchar(dropped)) paste0(" (dropped: ", dropped, ")"))
   tibble(tissue = tissue, n = length(donors), n_genes = nrow(y), n_genes_not_in_annotation = n_dropped, status = "ok",
-         n_qcovar = ncol(qcov), sex_covariate = use_sex, cov_source = COV_SOURCE)
+         n_qcovar = ncol(qcov), sex_covariate = use_sex,
+         discrete_covariates = paste(colnames(dcov), collapse = ","), dropped_covariates = dropped,
+         cov_source = COV_SOURCE)
 }
 
 tissues <- pmap(list(tissue_names, expr_files, seq_along(tissue_names)), prepare_tissue) |>

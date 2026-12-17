@@ -35,13 +35,41 @@ parse_args <- function(args = commandArgs(trailingOnly = TRUE)) {
 # Run label = output sub-folder for pheno/, results/ and summary/. Models other
 # than local_only get their own folder (e.g. local_rhythmic/observed), so runs of
 # different models never overwrite or skip each other's chunks.
+# COV_LABEL (optional) names the covariate folder instead of COV_SOURCE, so two
+# covariate sets built from the same source (e.g. 15 vs 10 PEER factors) do not
+# share, and skip, each other's chunks.
 run_label <- function(perm_seed = NA, model = get0("MODEL", ifnotfound = "local_only"),
                       cov_source = get0("COV_SOURCE", ifnotfound = "gtex_peer"),
-                      engine = get0("REML_ENGINE", ifnotfound = "gcta")) {
+                      engine = get0("REML_ENGINE", ifnotfound = "gcta"),
+                      cov_label = get0("COV_LABEL", ifnotfound = cov_source)) {
   base <- if (is.na(perm_seed)) "observed" else paste0("perm", perm_seed)
   do.call(file.path, as.list(c(if (model != "local_only") model,
-                               if (cov_source != "gtex_peer") cov_source,
+                               if (cov_label != "gtex_peer") cov_label,
                                if (engine != "gcta") engine, base)))
+}
+
+# Discrete covariates of one tissue (step 03). D: donors x requested covariates
+# (e.g. sex, platform, pcr), qcov: the quantitative covariates. A covariate is
+# dropped when it is constant in the tissue (sex in ovary, one sequencing
+# platform only) or when its dummies are collinear with the intercept, qcov and
+# the discrete covariates kept before it: GCTA stops on a singular X'X. Returns
+# the kept columns, with the dropped ones and why as attribute "dropped".
+select_discrete_covariates <- function(D, qcov) {
+  X <- cbind(1, qcov)
+  if (qr(X)$rank < ncol(X)) stop("quantitative covariates are collinear with each other or the intercept")
+  keep <- character(0); dropped <- character(0)
+  for (v in colnames(D)) {
+    x <- D[, v]
+    if (anyNA(x)) stop("discrete covariate ", v, " has missing values")
+    lev <- sort(unique(x))
+    if (length(lev) < 2) { dropped <- c(dropped, paste0(v, " (constant)")); next }
+    X1 <- cbind(X, sapply(lev[-1], \(l) as.numeric(x == l)))
+    if (qr(X1)$rank < ncol(X1)) { dropped <- c(dropped, paste0(v, " (collinear)")); next }
+    X <- X1; keep <- c(keep, v)
+  }
+  out <- D[, match(keep, colnames(D)), drop = FALSE]   # also when D has no columns
+  attr(out, "dropped") <- dropped
+  out
 }
 
 # Step 04b-05b shuffle runs: folder and file suffix by SHUFFLE_TARGET
