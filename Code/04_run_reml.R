@@ -116,12 +116,16 @@ run_reml <- function(grm_args, tissue, mpheno, mode) {
       if (mode == "unconstrained") "--reml-no-constrain",
       "--reml-alg", alg, "--reml-lrt", if (MODEL == "local_rhythmic") "2" else "1",
       "--reml-maxit", REML_MAXIT,
+      if (MODEL == "local_rhythmic") "--reml-est-fix",
       "--thread-num", THREADS, "--out", out
     )
     res <- run_cmd(GCTA, reml_args, allow_fail = TRUE)
     if (res$status == 0 && file.exists(paste0(out, ".hsq"))) {
       hsq <- read_hsq(paste0(out, ".hsq"))
-      if (MODEL == "local_rhythmic") hsq <- rename(hsq, h2_rhy = h2_distal, se_rhy = se_distal)
+      if (MODEL == "local_rhythmic") {
+        hsq <- rename(hsq, h2_rhy = h2_distal, se_rhy = se_distal) |>
+          bind_cols(population_rhythm(paste0(out, ".hsq"), stem, tissue_phase[[tissue]]$phase, hsq))
+      }
       if (mode == "constrained" || !is_degenerate(hsq)) {
         return(hsq |> mutate(status = "ok", reml_alg = alg,
                              message = if (length(messages)) paste(messages, collapse = " | ") else NA_character_))
@@ -133,6 +137,42 @@ run_reml <- function(grm_args, tissue, mpheno, mode) {
     messages <- c(messages, paste0("alg", alg, ": ", str_trunc(c(err, tail(res$output, 1))[1], 120)))
   }
   tibble(status = "failed", reml_alg = NA_real_, message = paste(messages, collapse = " | "))
+}
+
+# Population rhythm from GCTA's GLS fixed effects (--reml-est-fix; .hsq block
+# "Fix_eff SE": mean, then the .qcovar columns in order, then discrete dummies).
+# Step 03 writes cos and sin of the phase as the last two quantitative covariates.
+# var_rhy_pop = variance across donors of b_cos cos(theta) + b_sin sin(theta),
+# minus its sampling inflation SE_cos^2 var(cos) + SE_sin^2 var(sin) (the
+# covariance of the two estimates is not reported by GCTA and is ignored; it is
+# ~0 when phases are near uniform), so genes without a rhythm average ~0.
+# Shares: var_rhy_pop, V(G1) and V(G2) over var_rhy_pop + Vp.
+n_qcovar <- local({
+  cache <- list()
+  function(stem) {
+    if (is.null(cache[[stem]])) cache[[stem]] <<- length(str_split(read_lines(paste0(stem, ".qcovar"), n_max = 1), "\t")[[1]]) - 2
+    cache[[stem]]
+  }
+})
+population_rhythm <- function(hsq_file, stem, phase, hsq) {
+  lines <- read_lines(hsq_file)
+  start <- which(lines == "Fix_eff\tSE")
+  na <- tibble(b_cos = NA_real_, se_b_cos = NA_real_, b_sin = NA_real_, se_b_sin = NA_real_,
+               var_rhy_pop = NA_real_, prop_rhy_pop = NA_real_, prop_mes = NA_real_, prop_gxr = NA_real_)
+  if (length(start) != 1) return(na)
+  fx <- str_split_fixed(lines[(start + 1):length(lines)], "\t", 2)
+  fx <- matrix(suppressWarnings(as.numeric(fx)), ncol = 2)
+  k <- n_qcovar(stem)
+  if (nrow(fx) < k + 1) return(na)
+  b <- fx[c(k, k + 1), 1]; se <- fx[c(k, k + 1), 2]        # rows: 1 = mean, 1 + j = qcovar j
+  w <- 2 * pi / PHASE_PERIOD
+  cs <- cbind(cos(w * phase), sin(w * phase))
+  pvar <- function(x) mean((x - mean(x))^2)
+  v_raw <- pvar(drop(cs %*% b))
+  v <- v_raw - se[1]^2 * pvar(cs[, 1]) - se[2]^2 * pvar(cs[, 2])
+  tot <- v + hsq$vp
+  tibble(b_cos = b[1], se_b_cos = se[1], b_sin = b[2], se_b_sin = se[2], var_rhy_pop = v,
+         prop_rhy_pop = v / tot, prop_mes = hsq$var_g1 / tot, prop_gxr = hsq$var_g2 / tot)
 }
 
 # The |h2| > 1 bound applies to the local component only: the distal (LOCO) GRM
